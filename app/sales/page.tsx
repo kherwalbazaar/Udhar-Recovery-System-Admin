@@ -51,6 +51,11 @@ import { createThermalReceiptPdf } from "@/lib/thermal-receipt-pdf";
 import { sendReceiptAutomatically } from "@/lib/whatsapp-receipts";
 import { CACHE_KEYS, readCache } from "@/lib/cache";
 import {
+  createDefaultSettings,
+  subscribeSettings,
+  type AppSettings,
+} from "@/lib/settings";
+import {
   completePendingBill,
   deleteLocalPendingBill,
   deletePendingBill,
@@ -98,7 +103,7 @@ const fmt = (n: number) =>
     maximumFractionDigits: 2,
   });
 
-const GST_RATE = 18;
+const DEFAULT_GST_RATE = 18;
 
 type PaymentMode = "Cash" | "UPI" | "Credit";
 type ReceiptDeliveryStatus = "Automatically Sent" | "Manual Sending" | "Sent" | "Failed";
@@ -148,8 +153,9 @@ function toDayKey(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** Bill number per day: KB-YYYYMMDD-001 */
-function makeInvoiceNo(): string {
+/** Bill number per day: <PREFIX>-YYYYMMDD-001 */
+function makeInvoiceNo(prefix = "KB"): string {
+  const cleanPrefix = prefix.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "") || "KB";
   const day = toDayKey().replace(/-/g, "");
   let seq = 1;
   try {
@@ -161,7 +167,7 @@ function makeInvoiceNo(): string {
   } catch {
     // storage blocked - bill number is still usable without persistence
   }
-  return `KB-${day}-${String(seq).padStart(3, "0")}`;
+  return `${cleanPrefix}-${day}-${String(seq).padStart(3, "0")}`;
 }
 
 function readDraft(): SalesDraft | null {
@@ -234,6 +240,7 @@ export default function AddSalePage() {
   const [qaSaving, setQaSaving] = useState(false);
   const [barcodeNotice, setBarcodeNotice] = useState<string | null>(null);
   const [missingBarcode, setMissingBarcode] = useState<string | null>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => createDefaultSettings());
   const [paymentMode, setPaymentMode] = useState<PaymentMode>("Cash");
   const [upiDialogOpen, setUpiDialogOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -364,6 +371,15 @@ export default function AddSalePage() {
     };
   }, []);
 
+  useEffect(() => {
+    return subscribeSettings((next) => {
+      setAppSettings(next);
+      if (!sessionTouchedRef.current && !activeBillIdRef.current) {
+        setPaymentMode(next.billing.defaultPaymentMode);
+      }
+    });
+  }, []);
+
   const resetSession = useCallback(() => {
     activeBillIdRef.current = null;
     setActiveBillId(null);
@@ -374,7 +390,7 @@ export default function AddSalePage() {
     setCustomerAddress("");
     setCustomerSaveError(null);
     setInvoiceNo(null);
-    setPaymentMode("Cash");
+    setPaymentMode(appSettings.billing.defaultPaymentMode);
     setCgstAmount(0);
     setReceived(0);
     setReceivedTouched(false);
@@ -382,7 +398,7 @@ export default function AddSalePage() {
     setBillTabs([]);
     setIsAddingBill(false);
     setEditingBillId(null);
-  }, []);
+  }, [appSettings.billing.defaultPaymentMode]);
 
   // Keep a ref copy so async restores never work from stale state.
   useEffect(() => {
@@ -658,12 +674,25 @@ export default function AddSalePage() {
     }
   }, [productsLoading, activeBillId]);
 
+  const activeGstRate = Number.isFinite(appSettings.billing.gstRate)
+    ? appSettings.billing.gstRate
+    : DEFAULT_GST_RATE;
+  const activeUpiId =
+    appSettings.billing.upiId.trim() || process.env.NEXT_PUBLIC_UPI_ID?.trim() || "";
+  const activeUpiName =
+    appSettings.billing.upiName.trim() ||
+    process.env.NEXT_PUBLIC_UPI_NAME?.trim() ||
+    appSettings.shop.shopName.trim() ||
+    "KHERWAL BAZAAR";
+  const activeShopName = appSettings.shop.shopName.trim() || "KHERWAL BAZAAR";
+
   const subtotal = cart.reduce((sum, item) => sum + item.sale * item.qty, 0);
   const isRunningCustomer = selectedCustomer?.id === RUNNING_CUSTOMER_ID;
-  const gstAmount = Number((subtotal * GST_RATE / 100).toFixed(2));
+  const gstAmount = Number((subtotal * activeGstRate / 100).toFixed(2));
   const discount = Number((gstAmount + cgstAmount).toFixed(2));
   const totalWithTax = subtotal + gstAmount + cgstAmount;
-  const payable = Math.ceil(Math.max(0, Number((totalWithTax - discount).toFixed(2))));
+  const rawPayable = Math.max(0, Number((totalWithTax - discount).toFixed(2)));
+  const payable = appSettings.billing.roundPayable ? Math.ceil(rawPayable) : rawPayable;
   const upiPaymentAmount = paymentMode === "UPI" && receivedTouched && received > 0
     ? Math.min(received, payable)
     : payable;
@@ -677,9 +706,8 @@ export default function AddSalePage() {
     let active = true;
     setUpiQrCode(null);
     setUpiQrError(null);
-    const upiId = process.env.NEXT_PUBLIC_UPI_ID?.trim();
-    if (!upiId) {
-      setUpiQrError("UPI payments are not configured. Add NEXT_PUBLIC_UPI_ID to enable QR payments.");
+    if (!activeUpiId) {
+      setUpiQrError("UPI payments are not configured. Set your UPI ID in Settings.");
       return () => { active = false; };
     }
     if (payable <= 0) {
@@ -687,11 +715,11 @@ export default function AddSalePage() {
       return () => { active = false; };
     }
     const params = new URLSearchParams({
-      pa: upiId,
-      pn: process.env.NEXT_PUBLIC_UPI_NAME?.trim() || "KHERWAL BAZAAR",
+      pa: activeUpiId,
+      pn: activeUpiName,
       am: upiPaymentAmount.toFixed(2),
       cu: "INR",
-      tn: invoiceNo ? `Bill ${invoiceNo}` : "Kherwal Bazaar sale",
+      tn: invoiceNo ? `Bill ${invoiceNo}` : `${activeShopName} sale`,
     });
     QRCode.toDataURL(`upi://pay?${params.toString()}`, {
       errorCorrectionLevel: "M",
@@ -703,7 +731,7 @@ export default function AddSalePage() {
       if (active) setUpiQrError(qrError instanceof Error ? qrError.message : "Could not create the UPI QR code.");
     });
     return () => { active = false; };
-  }, [upiDialogOpen, upiPaymentAmount, invoiceNo]);
+  }, [upiDialogOpen, upiPaymentAmount, invoiceNo, activeUpiId, activeUpiName, activeShopName, payable]);
 
   const addToCart = (product: Product) => {
     sessionTouchedRef.current = true;
@@ -711,7 +739,7 @@ export default function AddSalePage() {
       showToast("warning", "Select Running Customer or create a bill before adding products.");
       return;
     }
-    if (!invoiceNo) setInvoiceNo(makeInvoiceNo());
+    if (!invoiceNo) setInvoiceNo(makeInvoiceNo(appSettings.billing.invoicePrefix));
     const price = priceInputs[product.name] ?? product.sale;
     setCart((prev) => {
       const existing = prev.find((i) => i.name === product.name);
@@ -884,7 +912,7 @@ export default function AddSalePage() {
     setCustomerAddress("");
     setCustomerSaveError(null);
     setInvoiceNo(null);
-    setPaymentMode("Cash");
+    setPaymentMode(appSettings.billing.defaultPaymentMode);
     setCgstAmount(0);
     setReceived(0);
     setReceivedTouched(false);
@@ -995,7 +1023,7 @@ export default function AddSalePage() {
     setCart([]);
     setSelectedCustomer(customer);
     setInvoiceNo(null);
-    setPaymentMode("Cash");
+    setPaymentMode(appSettings.billing.defaultPaymentMode);
     setCgstAmount(0);
     setReceived(0);
     setReceivedTouched(false);
@@ -1198,8 +1226,8 @@ export default function AddSalePage() {
           '"': "&quot;",
           "'": "&#39;",
         })[char] ?? char);
-      const upiId = process.env.NEXT_PUBLIC_UPI_ID?.trim();
-      const upiName = process.env.NEXT_PUBLIC_UPI_NAME?.trim() || "KHERWAL BAZAAR";
+      const upiId = activeUpiId;
+      const upiName = activeUpiName;
       const paymentParams = new URLSearchParams({
         pa: upiId || "",
         pn: upiName,
@@ -1217,8 +1245,13 @@ export default function AddSalePage() {
       const rows = cart.map((item) => `
         <tr><td class="bold">${escapeHtml(item.name)}</td><td class="right">${item.qty}</td><td class="right">${item.sale.toFixed(2)}</td><td class="right">${(item.sale * item.qty).toFixed(2)}</td></tr>
       `).join("");
+      const shopHeaderLines = [
+        appSettings.shop.address ? `<div class="subtitle">${escapeHtml(appSettings.shop.address)}</div>` : "",
+        appSettings.shop.phone ? `<div class="subtitle">Ph: ${escapeHtml(appSettings.shop.phone)}${appSettings.shop.gstin ? ` · GSTIN: ${escapeHtml(appSettings.shop.gstin)}` : ""}</div>` : "",
+      ].join("");
+      const footerMessage = appSettings.shop.receiptFooter.trim() || "Thank you for shopping with us!";
       printWindow.onload = () => printWindow.print();
-      printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Sales Bill</title><style>
+      printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(activeShopName)} - Sales Bill</title><style>
         @page{size:76.2mm auto;margin:0}
         *{box-sizing:border-box}
         html,body{width:76.2mm;margin:0;padding:0;color:#000;background:#fff;font:11px Arial,Helvetica,sans-serif}
@@ -1237,7 +1270,7 @@ export default function AddSalePage() {
         .payment{margin-top:4mm;padding-top:3mm;border-top:1px dashed #555;text-align:center}
         .payment img{display:block;width:46mm;height:46mm;margin:2mm auto;image-rendering:pixelated}
         .note{font-size:9px;line-height:1.4}.unconfigured{margin-top:3mm;font-size:9px}
-        </style></head><body><h1>KHERWAL BAZAAR</h1><div class="subtitle">Sales Bill</div><p class="meta">${invoiceNo ? `<strong>Bill No:</strong> ${escapeHtml(invoiceNo)}<br>` : ""}<strong>Customer:</strong> ${escapeHtml(selectedCustomer.name)}<br><strong>Mobile:</strong> ${escapeHtml(selectedCustomer.phone)}<br><strong>Date:</strong> ${escapeHtml(new Date().toLocaleString("en-IN"))}<br><strong>Payment:</strong> ${escapeHtml(paymentMode)}</p><table><thead><tr class="header-red"><th>Item</th><th class="right">Quantity</th><th class="right">Unit Price</th><th class="right">Total</th></tr></thead><tbody>${rows}</tbody></table><div class="summary"><div><span>Product Amount</span><span>₹${fmt(subtotal)}</span></div><div><span>GST (${GST_RATE}%)</span><span>₹${fmt(gstAmount)}</span></div><div><span>Total</span><span>₹${fmt(totalWithTax)}</span></div><div><span>Discount</span><span>−₹${fmt(discount)}</span></div><div class="total"><span>NET PAY</span><span>INR ${fmt(payable)}</span></div><div><span>Received</span><span>₹${fmt(received)}</span></div><div><span>Balance</span><span>₹${fmt(Math.max(0, payable - received))}</span></div></div>${qrCode ? `<div class="payment"><strong>Scan to Pay ₹${fmt(upiPaymentAmount)}</strong><img src="${qrCode}" alt="UPI payment QR code"><div class="note">UPI ID: ${escapeHtml(upiId!)}<br>Thank you for shopping with us!</div></div>` : `<div class="payment unconfigured">UPI QR is unavailable. Configure NEXT_PUBLIC_UPI_ID to print payment QR codes.</div>`}</body></html>`);
+        </style></head><body><h1>${escapeHtml(activeShopName)}</h1>${shopHeaderLines}<div class="subtitle">Sales Bill</div><p class="meta">${invoiceNo ? `<strong>Bill No:</strong> ${escapeHtml(invoiceNo)}<br>` : ""}<strong>Customer:</strong> ${escapeHtml(selectedCustomer.name)}<br><strong>Mobile:</strong> ${escapeHtml(selectedCustomer.phone)}<br><strong>Date:</strong> ${escapeHtml(new Date().toLocaleString("en-IN"))}<br><strong>Payment:</strong> ${escapeHtml(paymentMode)}</p><table><thead><tr class="header-red"><th>Item</th><th class="right">Quantity</th><th class="right">Unit Price</th><th class="right">Total</th></tr></thead><tbody>${rows}</tbody></table><div class="summary"><div><span>Product Amount</span><span>₹${fmt(subtotal)}</span></div><div><span>GST (${activeGstRate}%)</span><span>₹${fmt(gstAmount)}</span></div><div><span>Total</span><span>₹${fmt(totalWithTax)}</span></div><div><span>Discount</span><span>−₹${fmt(discount)}</span></div><div class="total"><span>NET PAY</span><span>INR ${fmt(payable)}</span></div><div><span>Received</span><span>₹${fmt(received)}</span></div><div><span>Balance</span><span>₹${fmt(Math.max(0, payable - received))}</span></div></div>${qrCode ? `<div class="payment"><strong>Scan to Pay ₹${fmt(upiPaymentAmount)}</strong><img src="${qrCode}" alt="UPI payment QR code"><div class="note">UPI ID: ${escapeHtml(upiId!)}<br>${escapeHtml(footerMessage)}</div></div>` : `<div class="payment unconfigured">UPI QR is unavailable. Configure a UPI ID in Settings to print payment QR codes.</div>`}</body></html>`);
       printWindow.document.close();
     } catch (printError) {
       printWindow.close();
@@ -1369,7 +1402,7 @@ export default function AddSalePage() {
             : customerDigits;
         const receiptMessage = [
           `Hello ${saleCustomer.name},`,
-          "Your Kherwal Bazaar bill receipt is ready.",
+          `Your ${activeShopName} bill receipt is ready.`,
           ...(invoiceNo ? [`Bill No: ${invoiceNo}`] : []),
           `Net Pay: INR ${fmt(finalPayable)}`,
         ].join("\n");
@@ -1394,6 +1427,11 @@ export default function AddSalePage() {
             discount,
             payable: finalPayable,
             received: receivedAmount,
+            shopName: activeShopName,
+            shopAddress: appSettings.shop.address,
+            shopPhone: appSettings.shop.phone,
+            shopGstin: appSettings.shop.gstin,
+            footerNote: appSettings.shop.receiptFooter,
           });
         } catch (pdfError) {
           console.error("Failed to create the bill receipt PDF", pdfError);
@@ -1494,7 +1532,7 @@ export default function AddSalePage() {
           setCustomerAddress("");
           setCustomerSaveError(null);
           setInvoiceNo(null);
-          setPaymentMode("Cash");
+          setPaymentMode(appSettings.billing.defaultPaymentMode);
           setCgstAmount(0);
           setReceived(0);
           setReceivedTouched(false);
@@ -1787,7 +1825,7 @@ export default function AddSalePage() {
       setCustomerAddress("");
       setCustomerSaveError(null);
       setInvoiceNo(null);
-      setPaymentMode("Cash");
+      setPaymentMode(appSettings.billing.defaultPaymentMode);
       setCgstAmount(0);
       setReceived(0);
       setReceivedTouched(false);
@@ -1898,7 +1936,7 @@ export default function AddSalePage() {
       writeDraft(null);
       setSelectedCustomer(null);
       setInvoiceNo(null);
-      setPaymentMode("Cash");
+      setPaymentMode(appSettings.billing.defaultPaymentMode);
       setCgstAmount(0);
       setReceived(0);
       setReceivedTouched(false);
@@ -2621,7 +2659,7 @@ export default function AddSalePage() {
               </div>
 
               <div className="space-y-1 text-slate-600 font-medium">
-                <div className="flex justify-between"><span>GST ({GST_RATE}%)</span><span>₹{fmt(gstAmount)}</span></div>
+                <div className="flex justify-between"><span>GST ({activeGstRate}%)</span><span>₹{fmt(gstAmount)}</span></div>
                 <div className="flex justify-between"><span>Total</span><span>₹{fmt(totalWithTax)}</span></div>
                 <div className="flex justify-between"><span>Discount</span><span>−₹{fmt(discount)}</span></div>
               </div>
@@ -3021,7 +3059,7 @@ export default function AddSalePage() {
                   <span className="inline-flex h-10 w-10 flex-none items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/20"><QrCode className="h-5 w-5" /></span>
                   <div className="min-w-0">
                     <h2 id="upi-dialog-title" className="text-base font-bold sm:text-lg">Scan to pay with UPI</h2>
-                    <p className="truncate text-xs text-emerald-50 sm:text-sm">Kherwal Bazaar · {invoiceNo ?? "New bill"}</p>
+                    <p className="truncate text-xs text-emerald-50 sm:text-sm">{activeShopName} · {invoiceNo ?? "New bill"}</p>
                   </div>
                 </div>
                 <div className="flex flex-none items-center gap-1">
@@ -3057,7 +3095,7 @@ export default function AddSalePage() {
                 <input aria-label="Customer mobile number for checkout" type="tel" inputMode="numeric" maxLength={10} value={customerPhone} onChange={(event) => { setCustomerPhone(event.target.value.replace(/\D/g, "").slice(0, 10)); setError(null); }} placeholder="10-digit mobile number" className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-emerald-500" />
                 {customerName.trim() && customerPhone.replace(/\D/g, "").length !== 10 && <p className="text-xs font-medium text-amber-700">Enter a valid 10-digit mobile number.</p>}
               </div>}
-              {process.env.NEXT_PUBLIC_UPI_ID && <p className="mt-1 text-[10px] text-slate-400">UPI ID: {process.env.NEXT_PUBLIC_UPI_ID}</p>}
+              {activeUpiId && <p className="mt-1 text-[10px] text-slate-400">UPI ID: {activeUpiId}</p>}
               {isRunningCustomer ? (
                 <button
                   type="button"

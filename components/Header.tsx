@@ -5,14 +5,28 @@ import { useRouter } from "next/navigation";
 import { Crown, Bell, ChevronDown, RefreshCw, LogOut } from "lucide-react";
 import { triggerBackgroundRefresh } from "@/lib/cache";
 import { ADMIN_EMAIL, signOut } from "@/lib/auth";
+import { createDefaultSettings, subscribeSettings } from "@/lib/settings";
 import LiveAmountCard from "./LiveAmountCard";
 import HeaderNavigation from "./HeaderNavigation";
 
 export default function Header({ active = "Dashboard" }: { active?: string }) {
   const [isSpinning, setIsSpinning] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [shopBrand, setShopBrand] = useState(() => {
+    const defaults = createDefaultSettings();
+    return { name: defaults.shop.shopName, tagline: defaults.shop.tagline };
+  });
   const accountRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
+
+  useEffect(() => {
+    return subscribeSettings((next) => {
+      setShopBrand({
+        name: next.shop.shopName || "KHERWAL BAZAAR",
+        tagline: next.shop.tagline || "UDHAR RECOVERY SYSTEM",
+      });
+    });
+  }, []);
 
   useEffect(() => {
     if (!accountOpen) return;
@@ -60,10 +74,10 @@ export default function Header({ active = "Dashboard" }: { active?: string }) {
           </div>
           <div className="min-w-0">
             <h1 className="font-bold text-xs md:text-sm tracking-wide leading-tight">
-              KHERWAL BAZAAR
+              {shopBrand.name}
             </h1>
-            <p className="text-[8px] md:text-[10px] text-slate-300 tracking-wider">
-              UDHAR RECOVERY SYSTEM
+            <p className="text-[8px] md:text-[10px] text-slate-300 tracking-wider uppercase">
+              {shopBrand.tagline}
             </p>
           </div>
         </div>
@@ -144,8 +158,10 @@ export default function Header({ active = "Dashboard" }: { active?: string }) {
         "Sale Report",
         "Khata (Customers)",
         "Suppliers",
+        "Online",
         "Cash Book",
         "Reminders",
+        "Settings",
       ].includes(active) && (
         <HeaderNavigation active={active} />
       )}

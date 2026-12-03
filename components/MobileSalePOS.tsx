@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import Image from 'next/image';
 import { ref, push, update } from 'firebase/database';
 import { db } from '@/lib/firebase';
+import { createDefaultSettings, subscribeSettings, type AppSettings } from '@/lib/settings';
 import { Minus, Plus, Trash2, CheckCircle2 } from 'lucide-react';
 
 const RUNNING_CUSTOMER_ID = 'running-customer';
@@ -34,7 +35,8 @@ function toDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function makeInvoiceNo(): string {
+function makeInvoiceNo(prefix = 'KB'): string {
+  const cleanPrefix = prefix.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '') || 'KB';
   const day = toDateKey(new Date()).replace(/-/g, '');
   let seq = 1;
   try {
@@ -44,7 +46,7 @@ function makeInvoiceNo(): string {
   } catch {
     // storage blocked - bill number still usable
   }
-  return `KB-${day}-${String(seq).padStart(3, '0')}`;
+  return `${cleanPrefix}-${day}-${String(seq).padStart(3, '0')}`;
 }
 
 // Writes identical sale / transaction / cashbook records to Firebase as lib/store.ts.
@@ -155,6 +157,17 @@ export default function MobileSalePOS({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => createDefaultSettings());
+
+  useEffect(() => {
+    return subscribeSettings((next) => setAppSettings(next));
+  }, []);
+
+  const activeUpiId = appSettings.billing.upiId.trim() || '9583252256-3@axl';
+  const activeUpiName =
+    appSettings.billing.upiName.trim() ||
+    appSettings.shop.shopName.trim() ||
+    'KHERWAL BAZAAR';
 
   const subtotal = cart.reduce((sum, i) => sum + i.sale * i.qty, 0);
   const receivedAmount = subtotal;
@@ -232,8 +245,8 @@ export default function MobileSalePOS({
     try {
       const { default: QRCode } = await import('qrcode');
       const params = new URLSearchParams({
-        pa: '9583252256-3@axl',
-        pn: 'KHERWAL BAZAAR',
+        pa: activeUpiId,
+        pn: activeUpiName,
         am: subtotal.toFixed(2),
         cu: 'INR',
       });
@@ -265,7 +278,7 @@ export default function MobileSalePOS({
     setSuccessMsg(null);
     try {
       const saleCustomer = RUNNING_CUSTOMER;
-      const inv = invoiceNo ?? makeInvoiceNo();
+      const inv = invoiceNo ?? makeInvoiceNo(appSettings.billing.invoicePrefix);
       if (!invoiceNo) setInvoiceNo(inv);
       await submitPosSale({
         items: cart,
@@ -435,7 +448,7 @@ export default function MobileSalePOS({
             <p className="text-lg font-extrabold text-slate-800">Pay Bill</p>
             <p className="mt-1 text-2xl font-extrabold text-blue-700">{fmt(subtotal)}</p>
             <p className="mt-1 text-xs text-slate-500">Scan with any UPI app to pay</p>
-            <p className="mt-2 text-xs font-semibold text-slate-700">UPI ID: 9583252256-3@axl</p>
+            <p className="mt-2 text-xs font-semibold text-slate-700">UPI ID: {activeUpiId}</p>
             {qrLoading ? (
               <div className="mx-auto my-5 flex h-60 w-60 items-center justify-center rounded-xl bg-slate-50 text-sm text-slate-500">
                 Preparing QR code…

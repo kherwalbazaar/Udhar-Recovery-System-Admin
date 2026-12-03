@@ -9,6 +9,7 @@ import { db } from "@/lib/firebase";
 import { onValueWithCache, CACHE_KEYS } from "@/lib/cache";
 import { buildMetrics, type Metrics, type RawMap } from "@/lib/metrics";
 import { ADMIN_EMAIL, signOut } from "@/lib/auth";
+import { subscribeSettings } from "@/lib/settings";
 import {
   BarChart3,
   Bell,
@@ -16,6 +17,7 @@ import {
   ChevronDown,
   Database,
   Download,
+  Globe,
   IndianRupee,
   LogOut,
   Plus,
@@ -34,9 +36,10 @@ const navItems = [
   { label: "Reports", href: "/sales-report" },
   { label: "Khata", href: "/customers" },
   { label: "Suppliers", href: "/suppliers" },
+  { label: "Online", href: "/online" },
   { label: "Cash Book", href: "/cashbook" },
   { label: "Reminders", href: "/reminders" },
-  { label: "Settings", href: "#" },
+  { label: "Settings", href: "/settings" },
 ];
 
 type KpiCard = {
@@ -55,6 +58,7 @@ const fmt = (n: number) =>
 export default function DashboardHome() {
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [customerCount, setCustomerCount] = useState<number | null>(null);
+  const [shopName, setShopName] = useState("Udhar Recovery");
   const [accountOpen, setAccountOpen] = useState(false);
   const [navHighlight, setNavHighlight] = useState({ left: 0, top: 0, width: 0, height: 0 });
   const navListRef = useRef<HTMLUListElement>(null);
@@ -80,6 +84,14 @@ export default function DashboardHome() {
     positionDashboardHighlight();
     window.addEventListener("resize", positionDashboardHighlight);
     return () => window.removeEventListener("resize", positionDashboardHighlight);
+  }, []);
+
+  useEffect(() => {
+    return subscribeSettings((next) => {
+      if (next.shop.shopName.trim()) {
+        setShopName(next.shop.shopName.trim());
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -190,6 +202,7 @@ export default function DashboardHome() {
     { label: "View Reports", href: "/sales-report", icon: BarChart3, gradient: "from-[#38bdf8] to-[#0284c7]" },
     { label: "Khata", href: "/customers", icon: Users, gradient: "from-[#fb7185] to-[#e11d48]" },
     { label: "Supplier", href: "/suppliers", icon: Truck, gradient: "from-[#2dd4bf] to-[#0f766e]" },
+    { label: "Online", href: "/online", icon: Globe, gradient: "from-[#a78bfa] to-[#6d28d9]" },
   ];
 
   return (
@@ -279,7 +292,7 @@ export default function DashboardHome() {
                   className="h-full w-full rounded-[8px] object-cover"
                 />
               </span>
-              <span className="text-sm font-extrabold tracking-tight whitespace-nowrap">Udhar Recovery</span>
+              <span className="text-sm font-extrabold tracking-tight whitespace-nowrap">{shopName}</span>
             </div>
 
             <div className="banner-shadow mx-auto w-full max-w-3xl rounded-full border border-white/30 bg-gradient-to-r from-[#075985] via-[#0369a1] to-[#075985] px-8 py-3 text-center text-white">
@@ -433,14 +446,12 @@ export default function DashboardHome() {
 
         {/* Quick actions */}
         <footer className="mx-auto w-full max-w-5xl pb-2">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            {quickActions.map(({ label, href, icon: Icon, gradient }, index) => (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {quickActions.map(({ label, href, icon: Icon, gradient }) => (
               <Link
                 key={label}
                 href={href}
-                className={`action-btn-shadow flex items-center justify-center gap-2.5 rounded-xl border border-white/50 bg-gradient-to-b ${gradient} px-4 py-3.5 text-sm font-bold text-white transition hover:brightness-110 active:scale-95 ${
-                  index === quickActions.length - 1 ? "col-span-2 sm:col-span-1" : ""
-                }`}
+                className={`action-btn-shadow flex items-center justify-center gap-2.5 rounded-xl border border-white/50 bg-gradient-to-b ${gradient} px-4 py-3.5 text-sm font-bold text-white transition hover:brightness-110 active:scale-95`}
               >
                 <Icon className="h-5 w-5" aria-hidden="true" />
                 <span>{label}</span>

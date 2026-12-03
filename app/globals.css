@@ -376,6 +376,34 @@ body {
   animation: fade-in 0.2s ease-out forwards;
 }
 
+/* Online Admin Sidebar Sliding White Tab Connector */
+.online-active-pill {
+  position: absolute;
+  background-color: #ffffff;
+}
+
+@media (min-width: 768px) {
+  .online-active-pill::before,
+  .online-active-pill::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    width: 18px;
+    height: 18px;
+    pointer-events: none;
+  }
+
+  .online-active-pill::before {
+    top: -18px;
+    background: radial-gradient(circle at 0 0, transparent 18px, #ffffff 18.5px);
+  }
+
+  .online-active-pill::after {
+    bottom: -18px;
+    background: radial-gradient(circle at 0 100%, transparent 18px, #ffffff 18.5px);
+  }
+}
+
 @media screen and (max-width: 50em) {
   .nav-wrapper .menu {
     font-size: 0.8em;

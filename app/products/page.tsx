@@ -35,6 +35,7 @@ import {
 } from "@/lib/products";
 import { db } from "@/lib/firebase";
 import { triggerActionRefresh } from "@/lib/cache";
+import { readCachedSettings } from "@/lib/settings";
 import QRCode from "qrcode";
 import JsBarcode from "jsbarcode";
 
@@ -99,6 +100,7 @@ function parseCsv(text: string): string[][] {
 function printProductBarcodeTag(product: ProductWithSales) {
   const barcode = product.barcode?.trim();
   if (!barcode) return;
+  const shopName = readCachedSettings().shop.shopName || "KHERWAL BAZAAR";
   const barcodeSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   JsBarcode(barcodeSvg, barcode, {
     format: "CODE128",
@@ -119,7 +121,7 @@ function printProductBarcodeTag(product: ProductWithSales) {
       '"': "&quot;",
       "'": "&#39;",
     })[char] ?? char);
-  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Kherwal Bazaar Product Tag</title><style>
+  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(shopName)} Product Tag</title><style>
     @page{size:60mm 35mm;margin:2mm}
     *{box-sizing:border-box}
     body{width:56mm;margin:0 auto;color:#000;background:#fff;font:10px Arial,Helvetica,sans-serif;text-align:center}
@@ -130,7 +132,7 @@ function printProductBarcodeTag(product: ProductWithSales) {
     .barcode svg{display:block;width:100%;height:100%}
     .code{display:flex;justify-content:space-between;margin-top:.5mm;font:9px monospace}
     @media screen{body{margin:20px auto;border:1px dashed #aaa;padding:2mm}}
-  </style></head><body><div class="brand">KHERWAL BAZAAR</div><div class="name">${escapeHtml(product.name)}</div><div class="mrp">MRP: ₹${Number(product.mrp || 0).toFixed(2)}</div><div class="barcode">${barcodeSvg.outerHTML}</div><div class="code">${[...barcode].map((digit) => `<span>${escapeHtml(digit)}</span>`).join("")}</div><script>window.onload=()=>window.print()</script></body></html>`);
+  </style></head><body><div class="brand">${escapeHtml(shopName)}</div><div class="name">${escapeHtml(product.name)}</div><div class="mrp">MRP: ₹${Number(product.mrp || 0).toFixed(2)}</div><div class="barcode">${barcodeSvg.outerHTML}</div><div class="code">${[...barcode].map((digit) => `<span>${escapeHtml(digit)}</span>`).join("")}</div><script>window.onload=()=>window.print()</script></body></html>`);
   printWindow.document.close();
 }
 

@@ -8,6 +8,13 @@ import { ref, push, set, onValue } from 'firebase/database';
 import { db } from '@/lib/firebase';
 import { signOut } from '@/lib/auth';
 import {
+  buildUpiPaymentUrl,
+  createDefaultSettings,
+  formatReminderPreview,
+  subscribeSettings,
+  type AppSettings,
+} from '@/lib/settings';
+import {
   Bell, Users, CheckCircle2,
   User2, UserPlus, ArrowLeft, Phone, User,
   FileText, Plus, Trash2, Edit2, ShoppingCart,
@@ -226,6 +233,11 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customerBalances, setCustomerBalances] = useState<Record<string, number>>({});
   const [customerLastTrans, setCustomerLastTrans] = useState<Record<string, number>>({});
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => createDefaultSettings());
+
+  useEffect(() => {
+    return subscribeSettings((next) => setAppSettings(next));
+  }, []);
 
   const [showTransactionForm, setShowTransactionForm] = useState(false);
   const [showNavbar, setShowNavbar] = useState(true);
@@ -1147,10 +1159,10 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 18px system-ui, -apple-system, sans-serif';
-    ctx.fillText('KHERWAL BAZAAR', w / 2, 40);
+    ctx.fillText(appSettings.shop.shopName || 'KHERWAL BAZAAR', w / 2, 40);
     ctx.fillStyle = '#bfdbfe';
     ctx.font = '600 10px system-ui, -apple-system, sans-serif';
-    ctx.fillText('UDHAR RECOVERY SYSTEM', w / 2, 60);
+    ctx.fillText((appSettings.shop.tagline || 'UDHAR RECOVERY SYSTEM').toUpperCase(), w / 2, 60);
 
     // Body
     ctx.fillStyle = '#6b7280';
@@ -1218,12 +1230,14 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
 
   const sendCustomerReminder = async (cust: Customer & { balance?: number }) => {
     const bal = Math.abs(cust.balance ?? customerBalances[cust.id] ?? calculateBalance(cust, customerTransactions));
-    const upi = `upi://pay?pa=9583252256-3@axl&pn=KHERWAL%20BAZAAR&am=${bal}&cu=INR`;
+    const upi = buildUpiPaymentUrl(appSettings, bal) || '';
     let qrUrl = '';
-    try {
-      const { default: QRCode } = await import('qrcode');
-      qrUrl = await QRCode.toDataURL(upi, { width: 256, margin: 1, color: { dark: '#1e293b', light: '#FFFFFF' } });
-    } catch {}
+    if (upi) {
+      try {
+        const { default: QRCode } = await import('qrcode');
+        qrUrl = await QRCode.toDataURL(upi, { width: 256, margin: 1, color: { dark: '#1e293b', light: '#FFFFFF' } });
+      } catch {}
+    }
 
     const canvas = await renderReminderCardCanvas(cust, bal, qrUrl);
     const phone = cust.phone.replace(/\s/g, '');
@@ -1232,7 +1246,7 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
       : phone.startsWith('91') && phone.length === 12
         ? phone
         : `91${phone}`;
-    const shareText = `🔔 *Payment Reminder*\n\nDear ${cust.name},\n\nPending Amount: *₹${bal}*\n\n📱 *Pay via UPI:* ${upi}\n\n- KHERWAL BAZAAR`;
+    const shareText = formatReminderPreview(appSettings, { customer: cust.name, amount: bal });
 
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/png'));
     if (blob) {
@@ -1255,7 +1269,10 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   const sendSMSCustomer = (cust: Customer & { balance?: number }) => {
     const phone = cust.phone.replace(/\s/g, '');
     const bal = Math.abs(cust.balance ?? customerBalances[cust.id] ?? calculateBalance(cust, customerTransactions));
-    const msg = `Dear ${cust.name},\nThis is a friendly reminder that your garments purchase of ₹${bal} from KHERWAL BAZAAR is still pending. Kindly pay the amount at your earliest convenience. Thank you for your support.\n\n– KHERWAL BAZAAR\n📞 9583252256`;
+    const msg = formatReminderPreview(
+      { ...appSettings, reminders: { ...appSettings.reminders, includeUpiLink: false } },
+      { customer: cust.name, amount: bal }
+    );
     const isIOS = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent);
     const delimiter = isIOS ? ';' : '?';
     const smsUrl = `sms:${phone}${delimiter}body=${encodeURIComponent(msg)}`;
@@ -3090,8 +3107,8 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
       {activeTab === 'home' && (
         <div className="bg-gradient-to-b from-slate-900 to-blue-900 text-white px-6 py-4 relative z-0 flex justify-between items-center shrink-0">
           <div className="text-center flex-1">
-            <div className="text-xl font-bold">👑 KHERWAL BAZAAR</div>
-            <div className="text-yellow-400 text-xs tracking-wider">UDHAR RECOVERY SYSTEM</div>
+            <div className="text-xl font-bold">👑 {appSettings.shop.shopName || 'KHERWAL BAZAAR'}</div>
+            <div className="text-yellow-400 text-xs tracking-wider uppercase">{appSettings.shop.tagline || 'UDHAR RECOVERY SYSTEM'}</div>
           </div>
           <div className="relative">
             <Bell

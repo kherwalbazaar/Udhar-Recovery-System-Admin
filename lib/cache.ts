@@ -12,6 +12,7 @@ export const CACHE_KEYS = {
   CASHBOOK: "cashbook",
   SUPPLIERS: "suppliers",
   REMINDERS: "reminders",
+  SETTINGS: "settings",
   // composite keys
   METRICS_SALES: "sales",
   METRICS_CUSTOMERS: "customers",

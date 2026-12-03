@@ -1,3 +1,5 @@
+import { readCachedSettings } from "./settings";
+
 export type ThermalReceiptItem = {
   name: string;
   quantity: number;
@@ -17,6 +19,11 @@ export type ThermalReceiptData = {
   discount: number;
   payable: number;
   received: number;
+  shopName?: string;
+  shopAddress?: string;
+  shopPhone?: string;
+  shopGstin?: string;
+  footerNote?: string;
 };
 
 type ReceiptLine = {
@@ -89,13 +96,23 @@ function money(value: number): string {
 }
 
 export function createThermalReceiptPdf(data: ThermalReceiptData): Blob {
+  const settings = readCachedSettings();
+  const shopName = data.shopName?.trim() || settings.shop.shopName || "KHERWAL BAZAAR";
+  const shopAddress = data.shopAddress?.trim() || settings.shop.address;
+  const shopPhone = data.shopPhone?.trim() || settings.shop.phone;
+  const shopGstin = data.shopGstin?.trim() || settings.shop.gstin;
+  const footerNote = data.footerNote?.trim() || settings.shop.receiptFooter || "Thank you for shopping!";
+
   const colItemWidth = 88;
   const colQtyWidth = 28;
   const colPriceWidth = 44;
   const colTotalWidth = 46.77;
 
   const lines: ReceiptLine[] = [
-    { text: "KHERWAL BAZAAR", size: 13, bold: true, align: "center", gap: 0 },
+    { text: shopName, size: 13, bold: true, align: "center", gap: 0 },
+    ...(shopAddress ? [{ text: shopAddress, size: 7.5, align: "center" as const, gap: 0 }] : []),
+    ...(shopPhone ? [{ text: `Ph: ${shopPhone}`, size: 7.5, align: "center" as const, gap: 0 }] : []),
+    ...(shopGstin ? [{ text: `GSTIN: ${shopGstin}`, size: 7.5, align: "center" as const, gap: 0 }] : []),
     { text: "SALES BILL", size: 9, align: "center", gap: 2 },
     ...(data.billNumber ? [{ text: `Bill: ${data.billNumber}`, size: 8, gap: 3 }] : []),
     { text: `Customer: ${data.customerName}`, size: 8 },
@@ -143,7 +160,7 @@ export function createThermalReceiptPdf(data: ThermalReceiptData): Blob {
     { text: "NET PAY", rightText: money(data.payable), size: 11, bold: true, red: true, gap: 2 },
     { text: "Received", rightText: money(data.received), size: 8, gap: 2 },
     { text: "Balance", rightText: money(Math.max(0, data.payable - data.received)), size: 8 },
-    { text: "Thank you for shopping!", size: 8, align: "center", gap: 7 },
+    { text: footerNote, size: 8, align: "center", gap: 7 },
   );
 
   const pageWidth = 226.77; // 80 mm thermal paper

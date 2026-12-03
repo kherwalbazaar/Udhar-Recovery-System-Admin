@@ -13,12 +13,20 @@ import {
   Check,
   Search,
   Loader2,
+  MessageCircle,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import PageBackButton from "@/components/PageBackButton";
 import { useToast } from "@/components/ToastProvider";
+import { formatWhatsAppPhone } from "@/lib/customer-ledger-pdf";
 import { db } from "@/lib/firebase";
 import { buildKhata, type KhataCustomer, type RawMap } from "@/lib/khata";
+import {
+  createDefaultSettings,
+  formatReminderPreview,
+  subscribeSettings,
+  type AppSettings,
+} from "@/lib/settings";
 
 const fmt = (n: number) => n.toLocaleString("en-IN");
 const fmtMoney = (n: number) => `₹${fmt(n)}`;
@@ -98,6 +106,11 @@ export default function RemindersPage() {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [dateError, setDateError] = useState<string | null>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => createDefaultSettings());
+
+  useEffect(() => {
+    return subscribeSettings((next) => setAppSettings(next));
+  }, []);
 
   useEffect(() => {
     const customersRef = ref(db, "customers");
@@ -307,18 +320,32 @@ export default function RemindersPage() {
                         {fmtMoney(c.balance)}
                       </td>
                       <td className="py-2.5 px-2">
-                        <input
-                          type="date"
-                          value={dates[c.id] ?? ""}
-                          min={toDateKey(new Date())}
-                          onChange={(e) =>
-                            setDates((prev) => ({
-                              ...prev,
-                              [c.id]: e.target.value,
-                            }))
-                          }
-                          className="w-36 px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="date"
+                            value={dates[c.id] ?? ""}
+                            min={toDateKey(new Date())}
+                            onChange={(e) =>
+                              setDates((prev) => ({
+                                ...prev,
+                                [c.id]: e.target.value,
+                              }))
+                            }
+                            className="w-36 px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          />
+                          <button
+                            type="button"
+                            title={`Apply default +${appSettings.reminders.defaultDueDays} days`}
+                            onClick={() => {
+                              const d = new Date();
+                              d.setDate(d.getDate() + appSettings.reminders.defaultDueDays);
+                              setDates((prev) => ({ ...prev, [c.id]: toDateKey(d) }));
+                            }}
+                            className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                          >
+                            +{appSettings.reminders.defaultDueDays}d
+                          </button>
+                        </div>
                       </td>
                       <td className="py-2.5 px-2 text-center">
                         {st ? (
@@ -334,27 +361,52 @@ export default function RemindersPage() {
                         )}
                       </td>
                       <td className="py-2.5 pl-2 pr-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => saveReminder(c.id)}
-                          disabled={!dates[c.id] || savingId === c.id}
-                          className="inline-flex items-center space-x-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[10px] font-medium px-2.5 py-1.5 rounded-md"
-                        >
-                          {savingId === c.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : savedId === c.id ? (
-                            <Check className="w-3 h-3" />
-                          ) : (
-                            <CheckCircle2 className="w-3 h-3" />
-                          )}
-                          <span>
-                            {savingId === c.id
-                              ? "Saving..."
-                              : savedId === c.id
-                                ? "Saved"
-                                : "Set Reminder"}
-                          </span>
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const fullPhone = formatWhatsAppPhone(c.phone);
+                              if (!fullPhone) {
+                                showToast("warning", "Customer phone number is missing.");
+                                return;
+                              }
+                              const message = formatReminderPreview(appSettings, {
+                                customer: c.name,
+                                amount: c.balance,
+                              });
+                              window.open(
+                                `https://wa.me/${fullPhone}?text=${encodeURIComponent(message)}`,
+                                "_blank"
+                              );
+                            }}
+                            className="inline-flex items-center space-x-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-medium px-2.5 py-1.5 rounded-md"
+                            title="Send WhatsApp reminder using saved template"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span>WhatsApp</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveReminder(c.id)}
+                            disabled={!dates[c.id] || savingId === c.id}
+                            className="inline-flex items-center space-x-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[10px] font-medium px-2.5 py-1.5 rounded-md"
+                          >
+                            {savingId === c.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : savedId === c.id ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <CheckCircle2 className="w-3 h-3" />
+                            )}
+                            <span>
+                              {savingId === c.id
+                                ? "Saving..."
+                                : savedId === c.id
+                                  ? "Saved"
+                                  : "Set Reminder"}
+                            </span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

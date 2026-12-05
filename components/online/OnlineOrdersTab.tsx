@@ -47,6 +47,7 @@ export default function OnlineOrdersTab({
   refunds,
   loading,
   storeConnected,
+  cloudConnected = false,
   onReload,
 }: {
   orders: OnlineOrderRecord[];
@@ -54,6 +55,7 @@ export default function OnlineOrdersTab({
   refunds: RefundRecord[];
   loading: boolean;
   storeConnected: boolean;
+  cloudConnected?: boolean;
   onReload: () => Promise<void>;
 }) {
   const { showToast, confirmAction } = useToast();
@@ -286,11 +288,11 @@ export default function OnlineOrdersTab({
 
   return (
     <div className="space-y-4">
-      {!storeConnected && (
+      {!loading && !storeConnected && !cloudConnected && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
-          Kherwal Bazaar Online order store file was not detected automatically. Ensure the{" "}
-          <strong>Kherwal Bazaar Online</strong> folder sits beside this project or set{" "}
-          <code>KHERWAL_ONLINE_STORE_PATH</code>.
+          Kherwal Bazaar Online order store file was not detected automatically and cloud databases are offline. Ensure the{" "}
+          <strong>Kherwal Bazaar Online</strong> folder sits beside this project, set{" "}
+          <code>KHERWAL_ONLINE_STORE_PATH</code>, or connect Supabase/Firebase.
         </div>
       )}
 

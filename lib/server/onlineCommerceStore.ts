@@ -20,12 +20,26 @@ const GOOGLE_SHEET_WRITE_URL =
   process.env.KHERWAL_ONLINE_PRODUCTS_WRITE_URL ||
   "https://script.google.com/macros/s/AKfycbxfS9LHroqTnXhbw91D3DyjjjTjMwV_qVKo_v1ZDHvLwf4cSN1MZ4XXfbiU-TfGPYeCRg/exec";
 
+export type OnlineCustomerProfileRecord = {
+  key: string;
+  uid?: string;
+  name: string;
+  phone: string;
+  email?: string;
+  photoUrl?: string;
+  authProvider?: "phone" | "google";
+  address: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 type CommerceStoreFile = {
   sequence: number;
   settings: PaymentAndChargeSettings;
   orders: OnlineOrderRecord[];
   transactions: PaymentTransactionRecord[];
   refunds: RefundRecord[];
+  customers: OnlineCustomerProfileRecord[];
   processedWebhookIds: string[];
 };
 
@@ -117,6 +131,7 @@ async function readStore(): Promise<{ store: CommerceStoreFile; connected: boole
         orders: Array.isArray(parsed.orders) ? parsed.orders : [],
         transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
         refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
+        customers: Array.isArray(parsed.customers) ? parsed.customers : [],
         processedWebhookIds: Array.isArray(parsed.processedWebhookIds)
           ? parsed.processedWebhookIds
           : [],
@@ -131,6 +146,7 @@ async function readStore(): Promise<{ store: CommerceStoreFile; connected: boole
         orders: [],
         transactions: [],
         refunds: [],
+        customers: [],
         processedWebhookIds: [],
       },
     };
@@ -152,6 +168,7 @@ export async function listOnlineCommerceData() {
     orders: store.orders,
     transactions: store.transactions,
     refunds: store.refunds,
+    customers: store.customers,
     settings: store.settings,
   };
 }

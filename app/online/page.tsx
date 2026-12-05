@@ -25,15 +25,19 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { onValue, ref } from "firebase/database";
+import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
 import {
   mergeOnlineCustomersWithKhata,
+  subscribeAdminOnlineRealtime,
   syncOnlineCategories,
   syncOnlineCommerce,
   syncOnlineGallery,
   syncOnlineProductsWithShop,
   type MergedOnlineCustomer,
   type MergedOnlineProduct,
+  type OnlineCustomerProfileRecord,
   type ShopInventoryItem,
   type SyncStatusSummary,
 } from "@/lib/online-sync";
@@ -248,6 +252,11 @@ export default function OnlineAdminPage() {
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
 
   const [customers, setCustomers] = useState<MergedOnlineCustomer[]>([]);
+  const ordersRef = useRef<OnlineOrderRecord[]>([]);
+  const registeredProfilesRef = useRef<OnlineCustomerProfileRecord[]>([]);
+  const lastSelfCommerceSyncRef = useRef<number>(0);
+  const lastSelfCatalogSyncRef = useRef<number>(0);
+  const lastSelfGallerySyncRef = useRef<number>(0);
 
   const [galleryImages, setGalleryImages] = useState<OnlineGalleryImage[]>([]);
   const [galleryLoading, setGalleryLoading] = useState(true);
@@ -271,14 +280,23 @@ export default function OnlineAdminPage() {
       });
 
       setOrders(synced.orders);
+      ordersRef.current = synced.orders;
       setTransactions(synced.transactions);
       setRefunds(synced.refunds);
       setSettings(synced.settings);
       setStoreConnected(Boolean(json.connected));
       setSyncStatus(synced.status);
 
-      const mergedCust = await mergeOnlineCustomersWithKhata(synced.orders);
+      const registeredList = Array.isArray(json.customers)
+        ? (json.customers as OnlineCustomerProfileRecord[])
+        : [];
+      registeredProfilesRef.current = registeredList;
+      const mergedCust = await mergeOnlineCustomersWithKhata(
+        synced.orders,
+        registeredList
+      );
       setCustomers(mergedCust);
+      lastSelfCommerceSyncRef.current = Date.now();
     } catch (err: unknown) {
       showToast(
         "error",
@@ -301,6 +319,7 @@ export default function OnlineAdminPage() {
       setShopInventory(merged.shopInventory);
       const syncedCats = await syncOnlineCategories(merged.products);
       setCategories(syncedCats);
+      lastSelfCatalogSyncRef.current = Date.now();
     } catch (err: unknown) {
       showToast(
         "error",
@@ -320,6 +339,7 @@ export default function OnlineAdminPage() {
       const localImgs = Array.isArray(json.images) ? json.images : [];
       const mergedImgs = await syncOnlineGallery(localImgs);
       setGalleryImages(mergedImgs);
+      lastSelfGallerySyncRef.current = Date.now();
     } catch (err: unknown) {
       showToast(
         "error",
@@ -334,6 +354,61 @@ export default function OnlineAdminPage() {
     void loadCommerce();
     void loadProducts();
     void loadGallery();
+  }, [loadCommerce, loadProducts, loadGallery]);
+
+  // Real-time listener for new/updated customer profiles in Firebase RTDB
+  // and Supabase Realtime subscriptions across orders, customers, catalog, gallery
+  useEffect(() => {
+    let initialFire = true;
+    const unsubFb = onValue(ref(db, "online/customers"), () => {
+      if (initialFire) {
+        initialFire = false;
+        return;
+      }
+      void mergeOnlineCustomersWithKhata(
+        ordersRef.current,
+        registeredProfilesRef.current,
+        { writeBack: false }
+      ).then((merged) => {
+        setCustomers(merged);
+      });
+    });
+
+    let commerceTimer: ReturnType<typeof setTimeout> | null = null;
+    let catalogTimer: ReturnType<typeof setTimeout> | null = null;
+    let galleryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const unsubSb = subscribeAdminOnlineRealtime({
+      onCommerceChange: () => {
+        if (Date.now() - lastSelfCommerceSyncRef.current < 2500) return;
+        if (commerceTimer) clearTimeout(commerceTimer);
+        commerceTimer = setTimeout(() => {
+          void loadCommerce();
+        }, 450);
+      },
+      onCatalogChange: () => {
+        if (Date.now() - lastSelfCatalogSyncRef.current < 2500) return;
+        if (catalogTimer) clearTimeout(catalogTimer);
+        catalogTimer = setTimeout(() => {
+          void loadProducts();
+        }, 450);
+      },
+      onGalleryChange: () => {
+        if (Date.now() - lastSelfGallerySyncRef.current < 2500) return;
+        if (galleryTimer) clearTimeout(galleryTimer);
+        galleryTimer = setTimeout(() => {
+          void loadGallery();
+        }, 450);
+      },
+    });
+
+    return () => {
+      unsubFb();
+      unsubSb();
+      if (commerceTimer) clearTimeout(commerceTimer);
+      if (catalogTimer) clearTimeout(catalogTimer);
+      if (galleryTimer) clearTimeout(galleryTimer);
+    };
   }, [loadCommerce, loadProducts, loadGallery]);
 
   const stats = useMemo(() => {
@@ -365,13 +440,13 @@ export default function OnlineAdminPage() {
       productCount: products.length,
       categoryCount: categories.length,
       galleryCount: imageUrls.size,
-      customerCount: customerKeys.size,
+      customerCount: Math.max(customers.length, customerKeys.size),
       orderCount: orders.length,
       pendingOrderCount: pendingOrders.length,
       totalRevenue,
       pendingCod,
     };
-  }, [orders, products, galleryImages, categories]);
+  }, [orders, products, galleryImages, categories, customers.length]);
 
   const handleRefreshAll = () => {
     void loadCommerce();
@@ -418,7 +493,7 @@ export default function OnlineAdminPage() {
     },
     customers: {
       title: "Online Customers",
-      subtitle: "Customers who placed orders on Kherwal Bazaar Online.",
+      subtitle: "Registered profile accounts and ordering customers from Kherwal Bazaar Online.",
     },
     payments: {
       title: "Payments",
@@ -510,12 +585,25 @@ export default function OnlineAdminPage() {
             </span>
             <span
               className={`hidden sm:inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
-                storeConnected
+                storeConnected ||
+                syncStatus.supabaseConnected ||
+                syncStatus.firebaseConnected
                   ? "border-emerald-300/40 bg-emerald-500/20 text-emerald-50"
                   : "border-amber-300/40 bg-amber-500/20 text-amber-50"
               }`}
+              title={
+                storeConnected
+                  ? "Linked to local Kherwal Bazaar Online store + cloud databases"
+                  : syncStatus.supabaseConnected || syncStatus.firebaseConnected
+                    ? "Synced via cloud databases (Supabase / Firebase)"
+                    : "Local store file missing and cloud databases disconnected"
+              }
             >
-              {storeConnected ? "Store Linked" : "Store Missing"}
+              {storeConnected
+                ? "Store Linked"
+                : syncStatus.supabaseConnected || syncStatus.firebaseConnected
+                  ? "Cloud Store Synced"
+                  : "Store Missing"}
             </span>
             <button
               type="button"
@@ -605,6 +693,9 @@ export default function OnlineAdminPage() {
               refunds={refunds}
               loading={ordersLoading}
               storeConnected={storeConnected}
+              cloudConnected={
+                syncStatus.firebaseConnected || syncStatus.supabaseConnected
+              }
               onReload={loadCommerce}
             />
           )}

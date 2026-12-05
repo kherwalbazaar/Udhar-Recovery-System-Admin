@@ -1,6 +1,6 @@
 import { get as firebaseGet, ref, set, update, remove } from "firebase/database";
 import { db } from "@/lib/firebase";
-import { supabase } from "@/lib/supabase";
+import { supabase, describeSupabaseError } from "@/lib/supabase";
 import { createCustomer } from "@/lib/store";
 import { buildKhata, type KhataCustomer, type RawMap } from "@/lib/khata";
 import { triggerActionRefresh } from "@/lib/cache";
@@ -32,14 +32,39 @@ export type MergedOnlineProduct = OnlineProduct & {
   syncedToFirebase?: boolean;
 };
 
-export type MergedOnlineCustomer = {
+export type OnlineCustomerProfileRecord = {
   key: string;
+  uid?: string;
   name: string;
   phone: string;
+  email?: string;
+  photoUrl?: string;
+  authProvider?: "phone" | "google";
   address: string;
+  savedAddresses?: Array<{ id: string; label: string; formattedAddress?: string }>;
+  garmentSizes?: Record<string, unknown>;
+  refundPreference?: Record<string, unknown>;
+  appLanguage?: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type MergedOnlineCustomer = {
+  key: string;
+  uid?: string;
+  name: string;
+  phone: string;
+  email?: string;
+  photoUrl?: string;
+  authProvider?: "phone" | "google";
+  address: string;
+  savedAddressesCount?: number;
+  appLanguage?: string;
   orderCount: number;
   totalSpent: number;
-  lastOrderAt: string;
+  lastOrderAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
   khataCustomerId?: string;
   khataBalance?: number;
 };
@@ -388,7 +413,7 @@ export async function syncOnlineCommerce(localPayload: {
           }
         }
       } else {
-        supabaseNote = ordersRes.error.message;
+        supabaseNote = describeSupabaseError(ordersRes.error);
       }
 
       if (!txRes.error && Array.isArray(txRes.data)) {
@@ -925,7 +950,9 @@ export async function deleteOnlineGalleryFromFirebaseAndSupabase(
 // ============================================================================
 
 export async function mergeOnlineCustomersWithKhata(
-  orders: OnlineOrderRecord[]
+  orders: OnlineOrderRecord[],
+  registeredProfiles: OnlineCustomerProfileRecord[] = [],
+  options: { writeBack?: boolean } = {}
 ): Promise<MergedOnlineCustomer[]> {
   let khataList: KhataCustomer[] = [];
   try {
@@ -946,74 +973,259 @@ export async function mergeOnlineCustomersWithKhata(
   }
 
   const map = new Map<string, MergedOnlineCustomer>();
+
+  const findMatchedKhata = (phone: string, name: string) => {
+    const phone10 = normalizePhone10(phone);
+    return (
+      (phone10.length === 10 ? khataByPhone.get(phone10) : undefined) ||
+      khataByName.get(normalizeName(name))
+    );
+  };
+
+  const mergeProfileRecord = (p: OnlineCustomerProfileRecord) => {
+    const phone = String(p.phone || "").trim();
+    const phone10 = normalizePhone10(phone);
+    const email = p.email ? String(p.email).trim().toLowerCase() : undefined;
+    const key =
+      phone10 ||
+      p.key ||
+      (email ? sanitizeFirebaseKey(email) : "") ||
+      (p.uid ? sanitizeFirebaseKey(p.uid) : "") ||
+      normalizeName(p.name || "customer");
+    if (!key) return;
+
+    const existing =
+      map.get(key) ||
+      (email
+        ? Array.from(map.values()).find(
+            (c) => c.email && c.email.toLowerCase() === email
+          )
+        : undefined) ||
+      (p.uid
+        ? Array.from(map.values()).find((c) => c.uid && c.uid === p.uid)
+        : undefined);
+
+    const matchedKhata = findMatchedKhata(phone, p.name || "");
+
+    if (!existing) {
+      map.set(key, {
+        key,
+        uid: p.uid,
+        name: p.name || "Kherwal Member",
+        phone: phone10 || phone,
+        email,
+        photoUrl: p.photoUrl,
+        authProvider: p.authProvider,
+        address: p.address || "",
+        savedAddressesCount: Array.isArray(p.savedAddresses)
+          ? p.savedAddresses.length
+          : undefined,
+        appLanguage: p.appLanguage,
+        orderCount: 0,
+        totalSpent: 0,
+        createdAt: p.createdAt || p.updatedAt,
+        updatedAt: p.updatedAt || p.createdAt,
+        khataCustomerId: matchedKhata?.id,
+        khataBalance: matchedKhata?.balance,
+      });
+    } else {
+      if (existing.key !== key && phone10) {
+        map.delete(existing.key);
+        existing.key = key;
+        map.set(key, existing);
+      }
+      if (p.uid && !existing.uid) existing.uid = p.uid;
+      if (p.name && (existing.name === "Customer" || newerIso(p.updatedAt, existing.updatedAt) >= 0)) {
+        existing.name = p.name;
+      }
+      if ((phone10 || phone) && !existing.phone) existing.phone = phone10 || phone;
+      if (email && !existing.email) existing.email = email;
+      if (p.photoUrl) existing.photoUrl = p.photoUrl;
+      if (p.authProvider && !existing.authProvider) existing.authProvider = p.authProvider;
+      if (p.address && (!existing.address || newerIso(p.updatedAt, existing.updatedAt) >= 0)) {
+        existing.address = p.address;
+      }
+      if (Array.isArray(p.savedAddresses) && p.savedAddresses.length > 0) {
+        existing.savedAddressesCount = p.savedAddresses.length;
+      }
+      if (p.appLanguage) existing.appLanguage = p.appLanguage;
+      if (p.createdAt && (!existing.createdAt || newerIso(existing.createdAt, p.createdAt) > 0)) {
+        existing.createdAt = p.createdAt;
+      }
+      if (p.updatedAt && newerIso(p.updatedAt, existing.updatedAt) > 0) {
+        existing.updatedAt = p.updatedAt;
+      }
+      if (matchedKhata && !existing.khataCustomerId) {
+        existing.khataCustomerId = matchedKhata.id;
+        existing.khataBalance = matchedKhata.balance;
+      }
+    }
+  };
+
+  // 1. Seed with registered profiles from Kherwal Bazaar commerce-store.json
+  for (const p of registeredProfiles) {
+    mergeProfileRecord(p);
+  }
+
+  // 2. Pull existing online customer profiles from shared Firebase RTDB (online/customers)
+  try {
+    const existingSnap = await firebaseGet(ref(db, "online/customers"));
+    const fbOnlineCusts = (existingSnap.val() || {}) as Record<string, MergedOnlineCustomer>;
+    for (const c of Object.values(fbOnlineCusts)) {
+      if (!c?.key) continue;
+      if (!c.name && !c.phone && !c.email && !c.uid) continue;
+      mergeProfileRecord({
+        key: c.key,
+        uid: c.uid,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        photoUrl: c.photoUrl,
+        authProvider: c.authProvider,
+        address: c.address,
+        createdAt: c.createdAt,
+        updatedAt: c.updatedAt || c.lastOrderAt,
+      });
+    }
+  } catch {
+    // Non-blocking
+  }
+
+  // 4. Pull profiles from shared Supabase online_customers table
+  if (supabase) {
+    try {
+      const { data, error } = await supabase.from("online_customers").select("*");
+      if (!error && Array.isArray(data)) {
+        for (const row of data as Record<string, unknown>[]) {
+          const phoneOrKey = String(row.phone_or_key || "").trim();
+          if (!phoneOrKey) continue;
+          mergeProfileRecord({
+            key: phoneOrKey,
+            uid: row.uid ? String(row.uid) : undefined,
+            name: String(row.name || "Kherwal Member"),
+            phone: String(row.phone || ""),
+            email: row.email ? String(row.email) : undefined,
+            photoUrl: row.photo_url ? String(row.photo_url) : undefined,
+            authProvider:
+              row.auth_provider === "google" || row.auth_provider === "phone"
+                ? row.auth_provider
+                : undefined,
+            address: String(row.address || ""),
+            savedAddresses: Array.isArray(row.saved_addresses)
+              ? (row.saved_addresses as OnlineCustomerProfileRecord["savedAddresses"])
+              : undefined,
+            appLanguage: row.app_language ? String(row.app_language) : undefined,
+            createdAt: row.created_at ? String(row.created_at) : undefined,
+            updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+          });
+        }
+      }
+    } catch {
+      // Non-blocking
+    }
+  }
+
+  // 5. Merge order history into customers
   for (const o of orders) {
     const phone = (o.customer.phone || "").trim();
     const phone10 = normalizePhone10(phone);
     const key = phone10 || normalizeName(o.customer.name || o.orderId);
     const spent = o.orderStatus === "CANCELLED" ? 0 : o.finalTotal || 0;
-    const matchedKhata =
-      (phone10.length === 10 ? khataByPhone.get(phone10) : undefined) ||
-      khataByName.get(normalizeName(o.customer.name));
+    const matchedKhata = findMatchedKhata(phone, o.customer.name || "");
 
     const existing = map.get(key);
     if (!existing) {
       map.set(key, {
         key,
         name: o.customer.name || "Customer",
-        phone,
+        phone: phone10 || phone,
         address: o.customer.address || "",
         orderCount: 1,
         totalSpent: spent,
         lastOrderAt: o.createdAt,
+        createdAt: o.createdAt,
+        updatedAt: o.createdAt,
         khataCustomerId: matchedKhata?.id,
         khataBalance: matchedKhata?.balance,
       });
     } else {
       existing.orderCount += 1;
       existing.totalSpent += spent;
-      if (newerIso(o.createdAt, existing.lastOrderAt) > 0) {
+      if (!existing.lastOrderAt || newerIso(o.createdAt, existing.lastOrderAt) > 0) {
         existing.lastOrderAt = o.createdAt;
-        if (o.customer.address) existing.address = o.customer.address;
-        if (o.customer.name) existing.name = o.customer.name;
+        if (o.customer.address && !existing.address) existing.address = o.customer.address;
+        if (o.customer.name && existing.name === "Kherwal Member") {
+          existing.name = o.customer.name;
+        }
+      }
+      if (matchedKhata && !existing.khataCustomerId) {
+        existing.khataCustomerId = matchedKhata.id;
+        existing.khataBalance = matchedKhata.balance;
       }
     }
   }
 
-  const merged = Array.from(map.values()).sort(
-    (a, b) => newerIso(b.lastOrderAt, a.lastOrderAt)
+  const merged = Array.from(map.values()).sort((a, b) =>
+    newerIso(
+      b.lastOrderAt || b.updatedAt || b.createdAt,
+      a.lastOrderAt || a.updatedAt || a.createdAt
+    )
   );
 
-  // Sync summary to Firebase online/customers & Supabase online_customers
-  try {
-    const updates: Record<string, unknown> = {};
-    for (const c of merged) {
-      updates[`online/customers/${sanitizeFirebaseKey(c.key)}`] = stripUndefined(c);
-    }
-    if (Object.keys(updates).length > 0) {
-      await update(ref(db), updates);
-    }
-  } catch {
-    // Non-blocking
-  }
-
-  if (supabase && merged.length > 0) {
+  if (options.writeBack !== false) {
+    // Sync summary to Firebase online/customers & Supabase online_customers
     try {
-      await supabase.from("online_customers").upsert(
-        merged.map((c) => ({
-          phone_or_key: c.key,
-          name: c.name,
-          phone: c.phone || "",
-          address: c.address || "",
-          khata_customer_id: c.khataCustomerId || null,
-          order_count: c.orderCount,
-          total_spent: c.totalSpent,
-          last_order_at: c.lastOrderAt,
-          updated_at: new Date().toISOString(),
-        })),
-        { onConflict: "phone_or_key" }
-      );
+      const updates: Record<string, unknown> = {};
+      for (const c of merged) {
+        updates[`online/customers/${sanitizeFirebaseKey(c.key)}`] = stripUndefined(c);
+      }
+      if (Object.keys(updates).length > 0) {
+        await update(ref(db), updates);
+      }
     } catch {
       // Non-blocking
+    }
+
+    if (supabase && merged.length > 0) {
+      try {
+        const { error } = await supabase.from("online_customers").upsert(
+          merged.map((c) => ({
+            phone_or_key: c.key,
+            uid: c.uid || null,
+            name: c.name,
+            phone: c.phone || "",
+            email: c.email || null,
+            photo_url: c.photoUrl || null,
+            auth_provider: c.authProvider || null,
+            address: c.address || "",
+            khata_customer_id: c.khataCustomerId || null,
+            order_count: c.orderCount,
+            total_spent: c.totalSpent,
+            last_order_at: c.lastOrderAt || null,
+            created_at: c.createdAt || new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })),
+          { onConflict: "phone_or_key" }
+        );
+        if (error) {
+          await supabase.from("online_customers").upsert(
+            merged.map((c) => ({
+              phone_or_key: c.key,
+              name: c.name,
+              phone: c.phone || "",
+              address: c.address || "",
+              khata_customer_id: c.khataCustomerId || null,
+              order_count: c.orderCount,
+              total_spent: c.totalSpent,
+              last_order_at: c.lastOrderAt || null,
+              updated_at: new Date().toISOString(),
+            })),
+            { onConflict: "phone_or_key" }
+          );
+        }
+      } catch {
+        // Non-blocking
+      }
     }
   }
 
@@ -1049,7 +1261,7 @@ export async function syncOnlineCustomerToKhata(
           khata_customer_id: created.id,
           order_count: customer.orderCount,
           total_spent: customer.totalSpent,
-          last_order_at: customer.lastOrderAt,
+          last_order_at: customer.lastOrderAt || null,
           updated_at: new Date().toISOString(),
         },
         { onConflict: "phone_or_key" }
@@ -1307,4 +1519,50 @@ export async function saveOnlineSettingsToDb(
       // Non-blocking
     }
   }
+}
+
+export function subscribeAdminOnlineRealtime(handlers: {
+  onCommerceChange?: () => void;
+  onCatalogChange?: () => void;
+  onGalleryChange?: () => void;
+}): () => void {
+  if (!supabase) return () => {};
+
+  const channel = supabase
+    .channel("admin-online-realtime")
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "orders" },
+      () => handlers.onCommerceChange?.()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "online_customers" },
+      () => handlers.onCommerceChange?.()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "payment_charge_settings" },
+      () => handlers.onCommerceChange?.()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "online_products" },
+      () => handlers.onCatalogChange?.()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "online_categories" },
+      () => handlers.onCatalogChange?.()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "online_gallery" },
+      () => handlers.onGalleryChange?.()
+    )
+    .subscribe();
+
+  return () => {
+    void supabase?.removeChannel(channel);
+  };
 }

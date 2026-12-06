@@ -4,11 +4,9 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { ref } from "firebase/database";
-import { db } from "@/lib/firebase";
 import { onValueWithCache, CACHE_KEYS } from "@/lib/cache";
 import { buildMetrics, type Metrics, type RawMap } from "@/lib/metrics";
-import { ADMIN_EMAIL, signOut } from "@/lib/auth";
+import { ADMIN_EMAIL, readSession, signOut } from "@/lib/auth";
 import { subscribeSettings } from "@/lib/settings";
 import {
   BarChart3,
@@ -60,6 +58,7 @@ export default function DashboardHome() {
   const [customerCount, setCustomerCount] = useState<number | null>(null);
   const [shopName, setShopName] = useState("Udhar Recovery");
   const [accountOpen, setAccountOpen] = useState(false);
+  const [adminEmail, setAdminEmail] = useState(ADMIN_EMAIL);
   const [navHighlight, setNavHighlight] = useState({ left: 0, top: 0, width: 0, height: 0 });
   const navListRef = useRef<HTMLUListElement>(null);
   const dashboardLinkRef = useRef<HTMLAnchorElement>(null);
@@ -80,6 +79,8 @@ export default function DashboardHome() {
   };
 
   useEffect(() => {
+    const session = readSession();
+    if (session?.email) setAdminEmail(session.email);
     const positionDashboardHighlight = () => moveNavHighlight(dashboardLinkRef.current);
     positionDashboardHighlight();
     window.addEventListener("resize", positionDashboardHighlight);
@@ -109,7 +110,6 @@ export default function DashboardHome() {
 
     const unsubs = [
       onValueWithCache(
-        ref(db, "sales"),
         CACHE_KEYS.SALES,
         (snap) => {
           sales = (snap.val() as RawMap) ?? null;
@@ -119,7 +119,6 @@ export default function DashboardHome() {
         () => {}
       ),
       onValueWithCache(
-        ref(db, "customers"),
         CACHE_KEYS.CUSTOMERS,
         (snap) => {
           customers = (snap.val() as RawMap) ?? null;
@@ -129,7 +128,6 @@ export default function DashboardHome() {
         () => {}
       ),
       onValueWithCache(
-        ref(db, "products"),
         CACHE_KEYS.PRODUCTS,
         (snap) => {
           products = (snap.val() as RawMap) ?? null;
@@ -356,7 +354,7 @@ export default function DashboardHome() {
                     Signed in as
                   </p>
                   <p className="truncate px-2 pb-2 text-xs font-semibold text-slate-700">
-                    {ADMIN_EMAIL}
+                    {adminEmail}
                   </p>
                   <button
                     type="button"

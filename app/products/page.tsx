@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { onValue, push, ref, set, update } from "firebase/database";
 import {
   Package,
   ScanLine,
@@ -33,8 +32,8 @@ import {
   type RecentProduct,
   type ProductWithSales,
 } from "@/lib/products";
-import { db } from "@/lib/firebase";
-import { triggerActionRefresh } from "@/lib/cache";
+import { CACHE_KEYS, onValueWithCache, triggerActionRefresh } from "@/lib/cache";
+import { insertShopProductCategory, upsertShopProductsBatch } from "@/lib/supabase-db";
 import { readCachedSettings } from "@/lib/settings";
 import QRCode from "qrcode";
 import JsBarcode from "jsbarcode";
@@ -236,7 +235,7 @@ export default function ProductPage() {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onValue(ref(db, "productCategories"), (snapshot) => {
+    const unsubscribe = onValueWithCache(CACHE_KEYS.PRODUCT_CATEGORIES, (snapshot) => {
       const values = snapshot.val() as Record<string, { name?: string } | string> | null;
       const saved = values
         ? Object.values(values).map((entry) =>
@@ -324,7 +323,7 @@ export default function ProductPage() {
         const index = headers.findIndex((header) => names.includes(header));
         return index < 0 ? "" : row[index] ?? "";
       };
-      const updates: Record<string, ProductRecord> = {};
+      const records: ProductRecord[] = [];
       let skipped = 0;
       for (const [index, row] of rows.slice(1).entries()) {
         const productName = field(row, ["product", "productname", "name"]).trim();
@@ -351,13 +350,11 @@ export default function ProductPage() {
           trackStock: true,
           createdAt: Date.now() + index,
         };
-        updates[`products/${productName}`] = Object.fromEntries(
-          Object.entries(record).filter(([, value]) => value !== undefined)
-        ) as ProductRecord;
+        records.push(record);
       }
-      if (!Object.keys(updates).length) throw new Error("No valid products found in the CSV.");
-      await update(ref(db), updates);
-      const importedCount = Object.keys(updates).length;
+      if (!records.length) throw new Error("No valid products found in the CSV.");
+      await upsertShopProductsBatch(records);
+      const importedCount = records.length;
       showToast(skipped ? "warning" : "success", `Imported ${importedCount} products${skipped ? `; skipped ${skipped} invalid rows` : ""}.`);
       triggerActionRefresh();
       // Re-read the merged catalog quietly so the table matches the import
@@ -383,8 +380,7 @@ export default function ProductPage() {
       return;
     }
     try {
-      const categoryRef = push(ref(db, "productCategories"));
-      await set(categoryRef, { name: categoryName });
+      await insertShopProductCategory(categoryName);
       setCategories((current) => [...current, categoryName]);
       setCategory(categoryName);
       setNewCategory("");

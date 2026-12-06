@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ref, update, push } from "firebase/database";
 import { onValueWithCache, CACHE_KEYS, triggerActionRefresh } from "@/lib/cache";
+import { insertShopReminder, updateShopCustomerFields } from "@/lib/supabase-db";
 import {
   Bell,
   Users,
@@ -19,7 +19,6 @@ import AppShell from "@/components/AppShell";
 import PageBackButton from "@/components/PageBackButton";
 import { useToast } from "@/components/ToastProvider";
 import { formatWhatsAppPhone } from "@/lib/customer-ledger-pdf";
-import { db } from "@/lib/firebase";
 import { buildKhata, type KhataCustomer, type RawMap } from "@/lib/khata";
 import {
   createDefaultSettings,
@@ -113,9 +112,7 @@ export default function RemindersPage() {
   }, []);
 
   useEffect(() => {
-    const customersRef = ref(db, "customers");
     const unsub = onValueWithCache(
-      customersRef,
       CACHE_KEYS.CUSTOMERS,
       (snap) => {
         const raw = snap.val() as RawMap;
@@ -148,10 +145,10 @@ export default function RemindersPage() {
     setDateError(null);
     try {
       const customer = customers.find((c) => c.id === id);
-      await update(ref(db, `customers/${id}`), { reminderDate: date });
+      await updateShopCustomerFields(id, { reminderDate: date });
       triggerActionRefresh();
       if (customer) {
-        await push(ref(db, "reminders"), {
+        await insertShopReminder({
           customerId: customer.id,
           customerName: customer.name,
           phone: customer.phone,

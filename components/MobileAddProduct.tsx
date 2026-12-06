@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { onValue, push, ref, set } from 'firebase/database';
 import {
   AlertCircle,
   ArrowLeft,
@@ -13,7 +12,8 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { db } from '@/lib/firebase';
+import { CACHE_KEYS, onValueWithCache } from '@/lib/cache';
+import { insertShopProductCategory } from '@/lib/supabase-db';
 import {
   saveProduct,
   updateProduct,
@@ -62,7 +62,7 @@ export default function MobileAddProduct({ onBack }: { onBack: () => void }) {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubCat = onValue(ref(db, 'productCategories'), (snapshot) => {
+    const unsubCat = onValueWithCache(CACHE_KEYS.PRODUCT_CATEGORIES, (snapshot) => {
       const values = snapshot.val() as Record<string, { name?: string } | string> | null;
       const saved = values
         ? Object.values(values).map((entry) =>
@@ -72,7 +72,7 @@ export default function MobileAddProduct({ onBack }: { onBack: () => void }) {
       setCategories(Array.from(new Set([...DEFAULT_CATEGORIES, ...saved].filter(Boolean))));
     });
 
-    const unsubProducts = onValue(ref(db, 'products'), (snapshot) => {
+    const unsubProducts = onValueWithCache(CACHE_KEYS.PRODUCTS, (snapshot) => {
       const raw = snapshot.val() as Record<string, Record<string, unknown>> | null;
       if (!raw) {
         setAllProducts([]);
@@ -155,8 +155,7 @@ export default function MobileAddProduct({ onBack }: { onBack: () => void }) {
       return;
     }
     try {
-      const catRef = push(ref(db, 'productCategories'));
-      await set(catRef, { name: categoryName });
+      await insertShopProductCategory(categoryName);
       setCategories((curr) => [...curr, categoryName]);
       setCategory(categoryName);
       setNewCategory('');

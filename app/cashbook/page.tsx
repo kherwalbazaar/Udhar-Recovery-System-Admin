@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ref, push } from "firebase/database";
 import { onValueWithCache, CACHE_KEYS, triggerActionRefresh } from "@/lib/cache";
+import { insertShopCashbookEntries } from "@/lib/supabase-db";
 import {
   Chart as ChartJS,
   ArcElement,
@@ -40,7 +40,6 @@ import {
 import AppShell from "@/components/AppShell";
 import PageBackButton from "@/components/PageBackButton";
 import { useToast } from "@/components/ToastProvider";
-import { db } from "@/lib/firebase";
 import {
   buildCashbook,
   type CashbookData,
@@ -124,9 +123,7 @@ export default function CashBookPage() {
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
-    const cashbookRef = ref(db, "cashbook");
     const unsub = onValueWithCache(
-      cashbookRef,
       CACHE_KEYS.CASHBOOK,
       (snap) => {
         setData(buildCashbook((snap.val() as RawMap) ?? null, new Date()));
@@ -160,15 +157,17 @@ export default function CashBookPage() {
     setSubmitting(true);
     setFormError(null);
     try {
-      await push(ref(db, "cashbook"), {
-        amount: amt,
-        category: category.trim() || (txnType === "in" ? "Other Income" : "Other"),
-        mode,
-        remark: remark.trim(),
-        date: date || toDateKey(new Date()),
-        type: txnType,
-        createdAt: Date.now(),
-      });
+      await insertShopCashbookEntries([
+        {
+          amount: amt,
+          category: category.trim() || (txnType === "in" ? "Other Income" : "Other"),
+          mode,
+          remark: remark.trim(),
+          date: date || toDateKey(new Date()),
+          type: txnType,
+          createdAt: Date.now(),
+        },
+      ]);
       triggerActionRefresh();
       setModalOpen(false);
       showToast("success", "Cashbook transaction saved.");

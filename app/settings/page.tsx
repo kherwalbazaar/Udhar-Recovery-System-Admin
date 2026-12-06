@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
-import { get, ref } from "firebase/database";
 import {
   BellRing,
   Check,
@@ -22,6 +21,7 @@ import {
   ShieldCheck,
   Store,
   Trash2,
+  UploadCloud,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import OptionalSupabaseAdminSignIn from "@/components/OptionalSupabaseAdminSignIn";
@@ -29,6 +29,7 @@ import PageBackButton from "@/components/PageBackButton";
 import { useToast } from "@/components/ToastProvider";
 import {
   ADMIN_EMAIL,
+  changeAdminPasswordInDatabase,
   forgetRememberedCredentials,
   readRememberedCredentials,
   readSession,
@@ -37,7 +38,8 @@ import {
   type RememberedCredentials,
 } from "@/lib/auth";
 import { clearCache, triggerBackgroundRefresh } from "@/lib/cache";
-import { db } from "@/lib/firebase";
+import { migrateFirebaseDataToSupabase } from "@/lib/firebase-to-supabase";
+import { exportAllShopData, fetchShopDatabaseCounts } from "@/lib/supabase-db";
 import {
   createDefaultSettings,
   DEFAULT_REMINDER_TEMPLATE,
@@ -73,11 +75,6 @@ const SECTION_TABS: { id: SettingsSection; label: string; icon: React.ElementTyp
 
 const PAYMENT_MODES: DefaultPaymentMode[] = ["Cash", "UPI", "Credit"];
 const TEMPLATE_TOKENS = ["{customer}", "{amount}", "{shop}", "{phone}"] as const;
-
-function countRecords(val: unknown): number {
-  if (!val || typeof val !== "object") return 0;
-  return Object.keys(val as Record<string, unknown>).length;
-}
 
 function formatDateTime(ts: number | null | undefined): string {
   if (!ts) return "Not saved yet";
@@ -149,7 +146,11 @@ export default function SettingsPage() {
   const [dbCounts, setDbCounts] = useState<DbCounts | null>(null);
   const [countsLoading, setCountsLoading] = useState(true);
   const [exportingBackup, setExportingBackup] = useState(false);
+  const [migratingFirebase, setMigratingFirebase] = useState(false);
   const [dbConnected, setDbConnected] = useState<boolean | null>(null);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState("");
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [updatingPassword, setUpdatingPassword] = useState(false);
   const [todayCode, setTodayCode] = useState("20261130");
   const isDirtyRef = useRef(false);
 
@@ -195,23 +196,8 @@ export default function SettingsPage() {
   const loadDatabaseCounts = useCallback(async () => {
     setCountsLoading(true);
     try {
-      const [customersSnap, productsSnap, salesSnap, suppliersSnap, cashbookSnap, remindersSnap] =
-        await Promise.all([
-          get(ref(db, "customers")),
-          get(ref(db, "products")),
-          get(ref(db, "sales")),
-          get(ref(db, "suppliers")),
-          get(ref(db, "cashbook")),
-          get(ref(db, "reminders")),
-        ]);
-      setDbCounts({
-        customers: countRecords(customersSnap.val()),
-        products: countRecords(productsSnap.val()),
-        sales: countRecords(salesSnap.val()),
-        suppliers: countRecords(suppliersSnap.val()),
-        cashbook: countRecords(cashbookSnap.val()),
-        reminders: countRecords(remindersSnap.val()),
-      });
+      const counts = await fetchShopDatabaseCounts();
+      setDbCounts(counts);
     } catch {
       setDbCounts(null);
     } finally {
@@ -338,6 +324,34 @@ export default function SettingsPage() {
     showToast("success", "Saved login credentials removed from this device.");
   };
 
+  const handleChangeAdminPassword = async () => {
+    const currentPassword = currentPasswordInput.trim();
+    const newPassword = newPasswordInput.trim();
+    if (!currentPassword || newPassword.length < 6) {
+      showToast("warning", "Enter current password and a new password (at least 6 characters).");
+      return;
+    }
+    setUpdatingPassword(true);
+    try {
+      const email = sessionInfo?.email || ADMIN_EMAIL;
+      const result = await changeAdminPasswordInDatabase({
+        email,
+        currentPassword,
+        newPassword,
+      });
+      if (!result.ok) {
+        showToast("error", result.error);
+        return;
+      }
+      setCurrentPasswordInput("");
+      setNewPasswordInput("");
+      setRememberedCreds(readRememberedCredentials());
+      showToast("success", "Admin password updated in Supabase database.");
+    } finally {
+      setUpdatingPassword(false);
+    }
+  };
+
   const handleSignOut = async () => {
     const confirmed = await confirmAction({
       title: "Sign out of admin?",
@@ -355,7 +369,7 @@ export default function SettingsPage() {
     const confirmed = await confirmAction({
       title: "Clear local cache?",
       message:
-        "Cached products, customers, sales, and reports on this browser will be cleared and reloaded from Firebase.",
+        "Cached products, customers, sales, and reports on this browser will be cleared and reloaded from Supabase.",
       confirmLabel: "Clear cache",
       cancelLabel: "Cancel",
       tone: "danger",
@@ -367,39 +381,50 @@ export default function SettingsPage() {
     showToast("success", "Local cache cleared and fresh sync triggered.");
   };
 
+  const handleMigrateFromFirebase = async () => {
+    const confirmed = await confirmAction({
+      title: "Import all Firebase data into Supabase?",
+      message:
+        "This will copy existing customers, transactions, products, sales, suppliers, cashbook, reminders, pending bills, and settings from Firebase into the Kherwal Bazaar Online Supabase database.",
+      confirmLabel: "Migrate Now",
+      cancelLabel: "Cancel",
+    });
+    if (!confirmed) return;
+    setMigratingFirebase(true);
+    try {
+      const report = await migrateFirebaseDataToSupabase();
+      clearCache();
+      triggerBackgroundRefresh();
+      await loadDatabaseCounts();
+      showToast(
+        "success",
+        `Migrated ${report.customers} customers, ${report.products} products, ${report.sales} sales, ${report.suppliers} suppliers, and ${report.cashbook} cashbook entries to Supabase.`
+      );
+    } catch (error) {
+      showToast(
+        "error",
+        error instanceof Error ? error.message : "Failed to migrate Firebase data to Supabase."
+      );
+    } finally {
+      setMigratingFirebase(false);
+    }
+  };
+
   const handleExportBackup = async () => {
     setExportingBackup(true);
     try {
-      const [
-        customersSnap,
-        productsSnap,
-        salesSnap,
-        suppliersSnap,
-        cashbookSnap,
-        remindersSnap,
-        settingsSnap,
-      ] = await Promise.all([
-        get(ref(db, "customers")),
-        get(ref(db, "products")),
-        get(ref(db, "sales")),
-        get(ref(db, "suppliers")),
-        get(ref(db, "cashbook")),
-        get(ref(db, "reminders")),
-        get(ref(db, "settings")),
-      ]);
+      const data = await exportAllShopData();
 
       const backupPayload = {
         exportedAt: new Date().toISOString(),
         app: "Udhar Recovery System Admin",
         shop: draft.shop.shopName,
         data: {
-          customers: customersSnap.val() ?? {},
-          products: productsSnap.val() ?? {},
-          sales: salesSnap.val() ?? {},
-          suppliers: suppliersSnap.val() ?? {},
-          cashbook: cashbookSnap.val() ?? {},
-          reminders: remindersSnap.val() ?? {},
-          settings: settingsSnap.val() ?? draft,
+          ...data,
+          settings:
+            data.settings && Object.keys(data.settings as Record<string, unknown>).length > 0
+              ? data.settings
+              : draft,
         },
       };
 
@@ -1086,8 +1111,12 @@ export default function SettingsPage() {
                     <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                       Admin Identity
                     </p>
-                    <p className="mt-0.5 text-sm font-bold text-slate-900">{ADMIN_EMAIL}</p>
-                    <p className="text-xs text-slate-500">Role: Super Admin (Device Session)</p>
+                    <p className="mt-0.5 text-sm font-bold text-slate-900">
+                      {sessionInfo?.email || ADMIN_EMAIL}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Role: Super Admin ({sessionInfo?.source === "supabase" ? "Supabase Database" : "Device Session"})
+                    </p>
                   </div>
                   <button
                     type="button"
@@ -1138,6 +1167,43 @@ export default function SettingsPage() {
                     </button>
                   </div>
                 )}
+
+                <div className="space-y-2 border-t border-slate-200 pt-3">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Change Database Admin Password
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                    <input
+                      type="password"
+                      value={currentPasswordInput}
+                      onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                      placeholder="Current password"
+                      aria-label="Current admin password"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      placeholder="New password (min 6 chars)"
+                      aria-label="New admin password"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={updatingPassword}
+                      onClick={() => void handleChangeAdminPassword()}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      {updatingPassword ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <KeyRound className="h-3.5 w-3.5" />
+                      )}
+                      <span>Update</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
@@ -1179,13 +1245,26 @@ export default function SettingsPage() {
                     Database, Cache &amp; Backup
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Live Firebase Realtime Database record summary, browser cache controls, and JSON
+                    Live Kherwal Bazaar Online Supabase database record summary, browser cache controls, and JSON
                     export.
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleMigrateFromFirebase()}
+                  disabled={migratingFirebase}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-60"
+                >
+                  {migratingFirebase ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <UploadCloud className="h-3.5 w-3.5" />
+                  )}
+                  <span>{migratingFirebase ? "Migrating..." : "Import Firebase → Supabase"}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1253,8 +1332,8 @@ export default function SettingsPage() {
                 <p className="font-semibold text-slate-800">v1.0.0</p>
               </div>
               <div>
-                <p className="text-[11px] text-slate-400">Firebase Project</p>
-                <p className="font-semibold text-slate-800">aia-store-40131</p>
+                <p className="text-[11px] text-slate-400">Supabase Database</p>
+                <p className="font-semibold text-slate-800">Kherwal Bazaar Online (fwzdgblpujqddqdlhpdr)</p>
               </div>
               <div>
                 <p className="text-[11px] text-slate-400">Last Settings Update</p>

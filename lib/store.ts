@@ -1,14 +1,17 @@
-import {
-  get as firebaseGet,
-  ref,
-  push,
-  set,
-  update,
-  runTransaction,
-  remove,
-} from "firebase/database";
-import { db } from "./firebase";
 import { supabase } from "./supabase";
+import {
+  claimShopCompletedBill,
+  ensureShopCustomerExists,
+  fetchSuppliersRawMap,
+  generateShopId,
+  insertShopCashbookEntries,
+  insertShopCustomerTransactions,
+  insertShopSales,
+  markShopCompletedBill,
+  removeShopCompletedBill,
+  updateShopCustomerFields,
+  upsertShopCustomer,
+} from "./supabase-db";
 import {
   getWithCache,
   CACHE_KEYS,
@@ -40,15 +43,6 @@ export type CustomerSummary = {
   totalAmount: number;
 };
 
-type SaleRecord = {
-  productName?: string;
-  mrp?: number;
-  sale?: number;
-  salePrice?: number;
-  quantity?: number;
-  createdAt?: number;
-};
-
 function toDateKey(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -57,10 +51,10 @@ function toDateKey(d: Date): string {
 }
 
 export async function fetchProducts(): Promise<Product[]> {
-  const [snap, salesSnap, suppliersSnap] = await Promise.all([
-    getWithCache(ref(db, "products"), CACHE_KEYS.PRODUCTS),
-    getWithCache(ref(db, "sales"), CACHE_KEYS.SALES),
-    firebaseGet(ref(db, "suppliers")),
+  const [snap, salesSnap, suppliersRaw] = await Promise.all([
+    getWithCache(CACHE_KEYS.PRODUCTS),
+    getWithCache(CACHE_KEYS.SALES),
+    fetchSuppliersRawMap(),
   ]);
   type RawProduct = {
     name?: string;
@@ -73,25 +67,6 @@ export async function fetchProducts(): Promise<Product[]> {
     createdAt?: number;
   };
   const raw = snap.val() as Record<string, RawProduct> | null;
-  const suppliersRaw = suppliersSnap.val() as
-    | Record<
-        string,
-        {
-          products?: Record<
-            string,
-            {
-              name?: string;
-              barcode?: string;
-              purchase?: number | string;
-              mrp?: number | string;
-              sale?: number | string;
-              size?: string;
-              createdAt?: number | string;
-            }
-          >;
-        }
-      >
-    | null;
 
   const byName = new Map<string, Product>();
   const salesOriginProducts: RawProduct[] = [];
@@ -120,7 +95,19 @@ export async function fetchProducts(): Promise<Product[]> {
   }
 
   for (const supplier of Object.values(suppliersRaw ?? {})) {
-    for (const supplierProduct of Object.values(supplier.products ?? {})) {
+    const supProducts = (supplier.products ?? {}) as Record<
+      string,
+      {
+        name?: string;
+        barcode?: string;
+        purchase?: number | string;
+        mrp?: number | string;
+        sale?: number | string;
+        size?: string;
+        createdAt?: number | string;
+      }
+    >;
+    for (const supplierProduct of Object.values(supProducts)) {
       const name = String(supplierProduct.name ?? "").trim();
       const normalizedName = name.toLocaleLowerCase();
       if (!name || byName.has(normalizedName)) continue;
@@ -193,7 +180,7 @@ export async function fetchProducts(): Promise<Product[]> {
 }
 
 export async function fetchCustomers(): Promise<CustomerSummary[]> {
-  const snap = await getWithCache(ref(db, "customers"), CACHE_KEYS.CUSTOMERS);
+  const snap = await getWithCache(CACHE_KEYS.CUSTOMERS);
   const raw = snap.val() as
     | Record<
         string,
@@ -228,23 +215,22 @@ export async function createCustomer(input: {
     throw new Error("Name and mobile number are required.");
   }
 
-  const customerRef = push(ref(db, "customers"));
-  if (!customerRef.key) throw new Error("Could not create a customer record.");
-
+  const id = generateShopId("cust");
   const customer: CustomerSummary = {
-    id: customerRef.key,
+    id,
     name,
     phone,
     address,
     totalAmount: 0,
   };
 
-  await set(customerRef, { ...customer, createdAt: Date.now() });
+  await upsertShopCustomer({
+    ...customer,
+    createdAt: Date.now(),
+  });
 
   const cached = readCache<unknown>(CACHE_KEYS.CUSTOMERS);
   if (Array.isArray(cached)) {
-    // Older cache versions may store a customer array. Convert it back to the
-    // Firebase key/value shape used by fetchCustomers and the live listeners.
     const customerMap = Object.fromEntries(
       cached
         .filter(
@@ -272,11 +258,8 @@ export async function submitSale(params: {
   customer?: CustomerSummary | null;
   received?: number;
   note?: string;
-  /** How the customer paid: Cash, UPI, Card, etc. Stored per sale row. */
   paymentMethod?: string;
-  /** Human readable bill number, e.g. KB-20261117-004. Stored per sale row. */
   invoiceNo?: string;
-  /** Unique persistent bill ID used to prevent repeat submission on completion. */
   idempotencyKey?: string;
 }): Promise<void> {
   const { items, saleType, customer, received, note, paymentMethod, invoiceNo, idempotencyKey } =
@@ -284,106 +267,121 @@ export async function submitSale(params: {
   if (items.length === 0) return;
 
   if (idempotencyKey) {
-    const claim = await runTransaction(ref(db, `completedBills/${idempotencyKey}`), (current) =>
-      current == null ? { status: "PROCESSING", startedAt: Date.now() } : undefined
-    );
-    if (!claim.committed) throw new Error("This bill is already being completed or has already been recorded.");
+    const claimed = await claimShopCompletedBill(idempotencyKey);
+    if (!claimed) {
+      throw new Error("This bill is already being completed or has already been recorded.");
+    }
   }
 
   const date = toDateKey(new Date());
   const createdAt = Date.now();
-  const updates: Record<string, unknown> = {};
-
-  for (const item of items) {
-    const saleKey = idempotencyKey
-      ? `${idempotencyKey}_${Object.keys(updates).length}`
-      : push(ref(db, "sales")).key;
-    const quantity = Math.max(1, item.qty || 1);
-    updates[`sales/${saleKey}`] = {
-      productName: item.name,
-      mrp: item.mrp,
-      salePrice: item.sale,
-      quantity,
-      sale: item.sale * quantity,
-      date,
-      createdAt,
-      ...(note ? { note } : {}),
-      ...(paymentMethod ? { paymentMethod } : {}),
-      ...(invoiceNo ? { invoiceNo } : {}),
-      ...(customer
-        ? { customerId: customer.id, customerName: customer.name }
-        : {}),
-      saleType,
-    };
-  }
-
-  if (customer?.id === RUNNING_CUSTOMER_ID) {
-    updates[`customers/${customer.id}/name`] = RUNNING_CUSTOMER_NAME;
-    updates[`customers/${customer.id}/phone`] = "";
-    updates[`customers/${customer.id}/address`] = "";
-  }
-
-  if (saleType === "credit" && customer) {
-    let creditTotal = 0;
-    for (const item of items) {
-      const amount = item.sale * item.qty;
-      creditTotal += amount;
-      const txnKey = push(ref(db, `customers/${customer.id}/transactions`)).key;
-      updates[`customers/${customer.id}/transactions/${txnKey}`] = {
-        amount,
-        itemName: item.name,
-        date,
-        type: "gave",
-        createdAt,
-      };
-    }
-    let balanceDelta = creditTotal;
-    const receivedAmount = Number(received) || 0;
-    if (receivedAmount > 0) {
-      const settleKey = push(ref(db, `customers/${customer.id}/transactions`)).key;
-      updates[`customers/${customer.id}/transactions/${settleKey}`] = {
-        amount: receivedAmount,
-        itemName: "Settle",
-        date,
-        type: "got",
-        createdAt,
-      };
-      balanceDelta -= receivedAmount;
-    }
-    if (customer.id !== RUNNING_CUSTOMER_ID) {
-      updates[`customers/${customer.id}/totalAmount`] =
-        (customer.totalAmount ?? 0) + balanceDelta;
-    }
-  }
-
-  if (idempotencyKey) {
-    updates[`completedBills/${idempotencyKey}`] = {
-      status: "COMPLETED",
-      completedAt: Date.now(),
-      invoiceNo: invoiceNo ?? null,
-    };
-  }
-
-  const receivedAmount = Math.max(0, Number(received) || 0);
-  if (receivedAmount > 0) {
-    const normalizedPaymentMode = String(paymentMethod ?? "cash").toLowerCase();
-    const cashbookKey = idempotencyKey
-      ? `${idempotencyKey}_receipt`
-      : push(ref(db, "cashbook")).key;
-    updates[`cashbook/${cashbookKey}`] = {
-      amount: receivedAmount,
-      category: "Sales",
-      mode: normalizedPaymentMode === "card" ? "online" : normalizedPaymentMode,
-      remark: invoiceNo ? `Sale ${invoiceNo}` : "Sale received",
-      date,
-      type: "in",
-      createdAt,
-      ...(idempotencyKey ? { billId: idempotencyKey } : {}),
-    };
-  }
 
   try {
-    await update(ref(db), updates);
+    const saleRows = items.map((item, idx) => {
+      const quantity = Math.max(1, item.qty || 1);
+      return {
+        id: idempotencyKey ? `${idempotencyKey}_${idx}` : generateShopId("sale"),
+        productName: item.name,
+        mrp: item.mrp,
+        salePrice: item.sale,
+        quantity,
+        sale: item.sale * quantity,
+        date,
+        createdAt,
+        note,
+        paymentMethod,
+        invoiceNo,
+        customerId: customer?.id,
+        customerName: customer?.name,
+        saleType,
+      };
+    });
+
+    await insertShopSales(saleRows);
+
+    if (customer?.id === RUNNING_CUSTOMER_ID) {
+      await ensureShopCustomerExists(RUNNING_CUSTOMER_ID, {
+        name: RUNNING_CUSTOMER_NAME,
+        phone: "",
+        address: "",
+      });
+    }
+
+    if (saleType === "credit" && customer) {
+      await ensureShopCustomerExists(customer.id, {
+        name: customer.name,
+        phone: customer.phone ?? "",
+        address: customer.address ?? "",
+      });
+
+      let creditTotal = 0;
+      const txns: Array<{
+        customerId: string;
+        itemName: string;
+        amount: number;
+        date: string;
+        type: "gave" | "got";
+        createdAt: number;
+      }> = [];
+
+      for (const item of items) {
+        const amount = item.sale * item.qty;
+        creditTotal += amount;
+        txns.push({
+          customerId: customer.id,
+          itemName: item.name,
+          amount,
+          date,
+          type: "gave",
+          createdAt,
+        });
+      }
+
+      let balanceDelta = creditTotal;
+      const receivedAmount = Number(received) || 0;
+      if (receivedAmount > 0) {
+        txns.push({
+          customerId: customer.id,
+          itemName: "Settle",
+          amount: receivedAmount,
+          date,
+          type: "got",
+          createdAt,
+        });
+        balanceDelta -= receivedAmount;
+      }
+
+      await insertShopCustomerTransactions(txns);
+
+      if (customer.id !== RUNNING_CUSTOMER_ID) {
+        await updateShopCustomerFields(customer.id, {
+          totalAmount: (customer.totalAmount ?? 0) + balanceDelta,
+        });
+      }
+    }
+
+    const receivedAmount = Math.max(0, Number(received) || 0);
+    if (receivedAmount > 0) {
+      const normalizedPaymentMode = String(paymentMethod ?? "cash").toLowerCase();
+      await insertShopCashbookEntries([
+        {
+          id: idempotencyKey ? `${idempotencyKey}_receipt` : generateShopId("cash"),
+          amount: receivedAmount,
+          category: "Sales",
+          mode: normalizedPaymentMode === "card" ? "online" : normalizedPaymentMode,
+          remark: invoiceNo ? `Sale ${invoiceNo}` : "Sale received",
+          date,
+          type: "in",
+          createdAt,
+          billId: idempotencyKey,
+        },
+      ]);
+    }
+
+    if (idempotencyKey) {
+      await markShopCompletedBill(idempotencyKey, invoiceNo ?? null);
+    }
+
     const billTotal = items.reduce(
       (sum, item) => sum + Number(item.sale || 0) * Math.max(1, item.qty || 1),
       0
@@ -393,8 +391,11 @@ export async function submitSale(params: {
         .catch(() => {});
     }
   } catch (error) {
-    if (idempotencyKey) await remove(ref(db, `completedBills/${idempotencyKey}`)).catch(() => {});
+    if (idempotencyKey) {
+      await removeShopCompletedBill(idempotencyKey).catch(() => {});
+    }
     throw error;
   }
+
   if (typeof window !== "undefined") triggerActionRefresh();
 }

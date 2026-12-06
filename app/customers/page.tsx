@@ -2,8 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
-import { ref, push, update } from "firebase/database";
 import { onValueWithCache, CACHE_KEYS, triggerActionRefresh } from "@/lib/cache";
+import {
+  insertShopCustomerTransactions,
+  updateShopCustomerFields,
+  updateShopCustomerTransaction,
+} from "@/lib/supabase-db";
 import {
   Users,
   ArrowDown,
@@ -24,7 +28,6 @@ import {
 import AppShell from "@/components/AppShell";
 import PageBackButton from "@/components/PageBackButton";
 import { useToast } from "@/components/ToastProvider";
-import { db } from "@/lib/firebase";
 import {
   buildKhata,
   runningBalances,
@@ -151,9 +154,7 @@ export default function KhataPage() {
   const [editSubmitting, setEditSubmitting] = useState(false);
 
   useEffect(() => {
-    const customersRef = ref(db, "customers");
     const unsub = onValueWithCache(
-      customersRef,
       CACHE_KEYS.CUSTOMERS,
       (snap) => {
         setData(buildKhata((snap.val() as RawMap) ?? null));
@@ -282,24 +283,22 @@ export default function KhataPage() {
       const day = String(date.getDate()).padStart(2, "0");
       const dateKey = `${y}-${m}-${day}`;
       const createdAt = Date.now();
-      const updates: Record<string, unknown> = {};
       let creditTotal = 0;
-      for (const item of entryItems) {
+      const txns = entryItems.map((item) => {
         creditTotal += item.sale;
-        const txnKey = push(
-          ref(db, `customers/${selected.id}/transactions`)
-        ).key;
-        updates[`customers/${selected.id}/transactions/${txnKey}`] = {
+        return {
+          customerId: selected.id,
           amount: item.sale,
           itemName: item.name,
           date: dateKey,
-          type: "gave",
+          type: "gave" as const,
           createdAt,
         };
-      }
-      updates[`customers/${selected.id}/totalAmount`] =
-        (selected.totalAmount ?? 0) + creditTotal;
-      await update(ref(db), updates);
+      });
+      await insertShopCustomerTransactions(txns);
+      await updateShopCustomerFields(selected.id, {
+        totalAmount: (selected.totalAmount ?? 0) + creditTotal,
+      });
       triggerActionRefresh();
       setEntryItems([]);
       setEntryOpen(false);
@@ -327,20 +326,19 @@ export default function KhataPage() {
       const day = String(date.getDate()).padStart(2, "0");
       const dateKey = `${y}-${m}-${day}`;
       const createdAt = Date.now();
-      const txnKey = push(
-        ref(db, `customers/${selected.id}/transactions`)
-      ).key;
-      const updates: Record<string, unknown> = {};
-      updates[`customers/${selected.id}/transactions/${txnKey}`] = {
-        amount,
-        itemName: settleDesc.trim() || "Settlement Payment",
-        date: dateKey,
-        type: "got",
-        createdAt,
-      };
-      updates[`customers/${selected.id}/totalAmount`] =
-        (selected.totalAmount ?? 0) - amount;
-      await update(ref(db), updates);
+      await insertShopCustomerTransactions([
+        {
+          customerId: selected.id,
+          amount,
+          itemName: settleDesc.trim() || "Settlement Payment",
+          date: dateKey,
+          type: "got",
+          createdAt,
+        },
+      ]);
+      await updateShopCustomerFields(selected.id, {
+        totalAmount: (selected.totalAmount ?? 0) - amount,
+      });
       triggerActionRefresh();
       setSettleAmount("");
       setSettleDesc("");
@@ -376,13 +374,10 @@ export default function KhataPage() {
     setEditSubmitting(true);
     setEditError(null);
     try {
-      const updates: Record<string, unknown> = {};
-      updates[
-        `customers/${selected.id}/transactions/${editTxn.id}/itemName`
-      ] = itemName;
-      updates[`customers/${selected.id}/transactions/${editTxn.id}/amount`] =
-        amount;
-      await update(ref(db), updates);
+      await updateShopCustomerTransaction(editTxn.id, {
+        itemName,
+        amount,
+      });
       triggerActionRefresh();
       setEditTxn(null);
       showToast("success", "Customer transaction updated.");

@@ -1,5 +1,11 @@
-import { ref, set, update, remove } from "firebase/database";
-import { db } from "./firebase";
+import {
+  deleteShopProduct,
+  fetchProductsRawMap,
+  fetchSalesRawMap,
+  fetchSuppliersRawMap,
+  getShopProductById,
+  upsertShopProduct,
+} from "./supabase-db";
 import {
   getWithCache,
   CACHE_KEYS,
@@ -7,7 +13,6 @@ import {
   triggerActionRefresh,
   writeCache,
 } from "./cache";
-import { get as firebaseGet } from "firebase/database";
 
 export type ProductRecord = {
   name: string;
@@ -58,17 +63,17 @@ export async function saveProduct(
   checkDuplicate = true
 ): Promise<void> {
   if (checkDuplicate) {
-    const snap = await firebaseGet(ref(db, `products/${p.name}`));
-    if (snap.exists()) {
+    const existing = await getShopProductById(p.name);
+    if (existing) {
       throw new Error(`Product "${p.name}" already exists.`);
     }
   }
-  await set(ref(db, `products/${p.name}`), sanitizeRecord(p));
+  await upsertShopProduct(p, p.name);
   if (typeof window !== "undefined") triggerActionRefresh();
 }
 
 export async function fetchAllProducts(): Promise<ProductRecord[]> {
-  const snap = await getWithCache(ref(db, "products"), CACHE_KEYS.PRODUCTS);
+  const snap = await getWithCache(CACHE_KEYS.PRODUCTS);
   const raw = snap.val() as
     | Record<string, Record<string, unknown>>
     | null;
@@ -96,16 +101,11 @@ export async function fetchAllProducts(): Promise<ProductRecord[]> {
 }
 
 export async function fetchCatalogProducts(): Promise<ProductWithSales[]> {
-  const [productsSnap, salesSnap, suppliersSnap] = await Promise.all([
-    firebaseGet(ref(db, "products")),
-    firebaseGet(ref(db, "sales")),
-    firebaseGet(ref(db, "suppliers")),
+  const [raw, salesRaw, suppliersRaw] = await Promise.all([
+    fetchProductsRawMap(),
+    fetchSalesRawMap(),
+    fetchSuppliersRawMap(),
   ]);
-  const raw = productsSnap.val() as Record<string, Record<string, unknown>> | null;
-  const salesRaw = salesSnap.val() as Record<string, Record<string, unknown>> | null;
-  const suppliersRaw = suppliersSnap.val() as
-    | Record<string, { products?: Record<string, Record<string, unknown>> }>
-    | null;
 
   const soldProductNames = new Set(
     Object.values(salesRaw ?? {})
@@ -163,7 +163,8 @@ export async function fetchCatalogProducts(): Promise<ProductWithSales[]> {
     products.map((product) => product.name.toLocaleLowerCase())
   );
   for (const supplier of Object.values(suppliersRaw ?? {})) {
-    for (const product of Object.values(supplier.products ?? {})) {
+    const supProducts = (supplier.products ?? {}) as Record<string, Record<string, unknown>>;
+    for (const product of Object.values(supProducts)) {
       const name = String(product.name ?? "").trim();
       const normalizedName = name.toLocaleLowerCase();
       if (!name || productNames.has(normalizedName)) continue;
@@ -205,15 +206,56 @@ export async function updateProduct(
 ): Promise<void> {
   const sanitized = sanitizeRecord(p);
   if (oldName === p.name) {
-    // Updating a product in place should merge fields so stale or partial
-    // product lists cannot trigger a duplicate create or erase existing data.
-    await update(ref(db, `products/${p.name}`), sanitized);
-  } else {
-    const updates: Record<string, ProductRecord | null | Record<string, unknown>> = {
-      [`products/${oldName}`]: null,
-      [`products/${p.name}`]: sanitized,
+    const existing = await getShopProductById(p.name);
+    const merged: ProductRecord = {
+      ...(existing
+        ? {
+            name: String(existing.name ?? p.name),
+            origin:
+              existing.origin === "catalog" || existing.origin === "sales"
+                ? existing.origin
+                : undefined,
+            barcode: existing.barcode ? String(existing.barcode) : undefined,
+            qrCode: existing.qr_code ? String(existing.qr_code) : undefined,
+            category: existing.category ? String(existing.category) : undefined,
+            brand: existing.brand ? String(existing.brand) : undefined,
+            unit: existing.unit ? String(existing.unit) : undefined,
+            hsn: existing.hsn ? String(existing.hsn) : undefined,
+            mrp: Number(existing.mrp ?? 0),
+            cost: existing.cost != null ? Number(existing.cost) : undefined,
+            sale: existing.sale != null ? Number(existing.sale) : undefined,
+            tax: existing.tax != null ? Number(existing.tax) : undefined,
+            profitMargin:
+              existing.profit_margin != null
+                ? Number(existing.profit_margin)
+                : undefined,
+            discount:
+              existing.discount != null ? Number(existing.discount) : undefined,
+            stock: existing.stock != null ? Number(existing.stock) : undefined,
+            reorderLevel:
+              existing.reorder_level != null
+                ? Number(existing.reorder_level)
+                : undefined,
+            stockLocation: existing.stock_location
+              ? String(existing.stock_location)
+              : undefined,
+            description: existing.description
+              ? String(existing.description)
+              : undefined,
+            supplier: existing.supplier ? String(existing.supplier) : undefined,
+            rack: existing.rack ? String(existing.rack) : undefined,
+            warranty: existing.warranty ? String(existing.warranty) : undefined,
+            active: existing.active !== false,
+            trackStock: existing.track_stock !== false,
+            createdAt: Number(existing.created_at ?? p.createdAt),
+          }
+        : {}),
+      ...p,
     };
-    await update(ref(db), updates);
+    await upsertShopProduct(merged, p.name);
+  } else {
+    await upsertShopProduct(p, p.name);
+    await deleteShopProduct(oldName);
   }
 
   const cached = readCache<unknown>(CACHE_KEYS.PRODUCTS);
@@ -230,12 +272,12 @@ export async function updateProduct(
 }
 
 export async function deleteProduct(name: string): Promise<void> {
-  await remove(ref(db, `products/${name}`));
+  await deleteShopProduct(name);
   if (typeof window !== "undefined") triggerActionRefresh();
 }
 
 export async function fetchRecentProducts(): Promise<RecentProduct[]> {
-  const snap = await getWithCache(ref(db, "products"), CACHE_KEYS.PRODUCTS);
+  const snap = await getWithCache(CACHE_KEYS.PRODUCTS);
   const raw = snap.val() as
     | Record<string, Record<string, unknown>>
     | null;

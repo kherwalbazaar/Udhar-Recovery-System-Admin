@@ -1,8 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ref } from "firebase/database";
-import { db } from "@/lib/firebase";
 import { onValueWithCache, CACHE_KEYS } from "@/lib/cache";
 import {
   buildProductSalesReport,
@@ -20,9 +18,6 @@ export default function RecentSales() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const salesRef = ref(db, "sales");
-    const productsRef = ref(db, "products");
-
     let salesData: RawMap = null;
     let productsData: RawMap = null;
     let salesReady = false;
@@ -40,13 +35,13 @@ export default function RecentSales() {
       setLoading(false);
     };
 
-    const unsubSales = onValueWithCache(salesRef, CACHE_KEYS.SALES, (snap) => {
+    const unsubSales = onValueWithCache(CACHE_KEYS.SALES, (snap) => {
       salesData = (snap.val() as RawMap) ?? null;
       salesReady = true;
       update();
     }, onError);
 
-    const unsubProducts = onValueWithCache(productsRef, CACHE_KEYS.PRODUCTS, (snap) => {
+    const unsubProducts = onValueWithCache(CACHE_KEYS.PRODUCTS, (snap) => {
       productsData = (snap.val() as RawMap) ?? null;
       productsReady = true;
       update();

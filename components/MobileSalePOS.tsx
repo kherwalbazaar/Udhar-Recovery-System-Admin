@@ -2,8 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Image from 'next/image';
-import { ref, push, update } from 'firebase/database';
-import { db } from '@/lib/firebase';
+import { submitSale } from '@/lib/store';
 import { createDefaultSettings, subscribeSettings, type AppSettings } from '@/lib/settings';
 import { Minus, Plus, Trash2, CheckCircle2 } from 'lucide-react';
 
@@ -49,7 +48,7 @@ function makeInvoiceNo(prefix = 'KB'): string {
   return `${cleanPrefix}-${day}-${String(seq).padStart(3, '0')}`;
 }
 
-// Writes identical sale / transaction / cashbook records to Firebase as lib/store.ts.
+// Writes identical sale / transaction / cashbook records to Supabase via lib/store.ts.
 async function submitPosSale(params: {
   items: CartItem[];
   saleType: 'cash' | 'credit';
@@ -59,82 +58,20 @@ async function submitPosSale(params: {
   invoiceNo?: string;
 }): Promise<void> {
   const { items, saleType, customer, received, paymentMethod, invoiceNo } = params;
-  const date = toDateKey(new Date());
-  const createdAt = Date.now();
-  const updates: Record<string, unknown> = {};
-
-  for (const item of items) {
-    const saleKey = push(ref(db, 'sales')).key;
-    const quantity = Math.max(1, item.qty || 1);
-    updates[`sales/${saleKey}`] = {
-      productName: item.name,
-      mrp: item.mrp,
-      salePrice: item.sale,
-      quantity,
-      sale: item.sale * quantity,
-      date,
-      createdAt,
-      paymentMethod,
-      ...(invoiceNo ? { invoiceNo } : {}),
-      customerId: customer.id,
-      customerName: customer.name,
-      saleType,
-    };
-  }
-
-  if (customer.id === RUNNING_CUSTOMER_ID) {
-    updates[`customers/${customer.id}/name`] = RUNNING_CUSTOMER_NAME;
-    updates[`customers/${customer.id}/phone`] = '';
-    updates[`customers/${customer.id}/address`] = '';
-  }
-
-  if (saleType === 'credit' && customer) {
-    let creditTotal = 0;
-    for (const item of items) {
-      const amount = item.sale * Math.max(1, item.qty || 1);
-      creditTotal += amount;
-      const txnKey = push(ref(db, `customers/${customer.id}/transactions`)).key;
-      updates[`customers/${customer.id}/transactions/${txnKey}`] = {
-        amount,
-        itemName: item.name,
-        date,
-        type: 'gave',
-        createdAt,
-      };
-    }
-    let balanceDelta = creditTotal;
-    const receivedAmount = Number(received) || 0;
-    if (receivedAmount > 0) {
-      const settleKey = push(ref(db, `customers/${customer.id}/transactions`)).key;
-      updates[`customers/${customer.id}/transactions/${settleKey}`] = {
-        amount: receivedAmount,
-        itemName: 'Settle',
-        date,
-        type: 'got',
-        createdAt,
-      };
-      balanceDelta -= receivedAmount;
-    }
-    if (customer.id !== RUNNING_CUSTOMER_ID) {
-      updates[`customers/${customer.id}/totalAmount`] = (customer.totalAmount ?? 0) + balanceDelta;
-    }
-  }
-
-  const receivedAmount = Math.max(0, Number(received) || 0);
-  if (receivedAmount > 0) {
-    const cashbookKey = push(ref(db, 'cashbook')).key;
-    updates[`cashbook/${cashbookKey}`] = {
-      amount: receivedAmount,
-      category: 'Sales',
-      mode: paymentMethod.toLowerCase(),
-      remark: invoiceNo ? `Sale ${invoiceNo}` : 'Sale received',
-      date,
-      type: 'in',
-      createdAt,
-    };
-  }
-
-  await update(ref(db), updates);
+  await submitSale({
+    items,
+    saleType,
+    customer: {
+      id: customer.id,
+      name: customer.name,
+      phone: customer.phone,
+      address: customer.address,
+      totalAmount: customer.totalAmount ?? 0,
+    },
+    received,
+    paymentMethod,
+    invoiceNo,
+  });
 }
 
 export default function MobileSalePOS({

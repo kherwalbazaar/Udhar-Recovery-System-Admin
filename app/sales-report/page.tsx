@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ref, update, remove } from "firebase/database";
 import { onValueWithCache, CACHE_KEYS, triggerActionRefresh } from "@/lib/cache";
+import { deleteShopSale, updateShopSale } from "@/lib/supabase-db";
 import {
   Search,
   Calendar,
@@ -19,7 +19,6 @@ import {
 import AppShell from "@/components/AppShell";
 import PageBackButton from "@/components/PageBackButton";
 import { useToast } from "@/components/ToastProvider";
-import { db } from "@/lib/firebase";
 import {
   buildProductSalesReport,
   type ProductSaleRow,
@@ -68,9 +67,6 @@ export default function SalesReportPage() {
   }, [search, dateFilter]);
 
   useEffect(() => {
-    const salesRef = ref(db, "sales");
-    const productsRef = ref(db, "products");
-
     let salesData: RawMap = null;
     let productsData: RawMap = null;
     let salesReady = false;
@@ -88,13 +84,13 @@ export default function SalesReportPage() {
       setLoading(false);
     };
 
-    const unsubSales = onValueWithCache(salesRef, CACHE_KEYS.SALES, (snap) => {
+    const unsubSales = onValueWithCache(CACHE_KEYS.SALES, (snap) => {
       salesData = (snap.val() as RawMap) ?? null;
       salesReady = true;
       update();
     }, onError);
 
-    const unsubProducts = onValueWithCache(productsRef, CACHE_KEYS.PRODUCTS, (snap) => {
+    const unsubProducts = onValueWithCache(CACHE_KEYS.PRODUCTS, (snap) => {
       productsData = (snap.val() as RawMap) ?? null;
       productsReady = true;
       update();
@@ -185,7 +181,7 @@ export default function SalesReportPage() {
     setSavingEdit(true);
     setActionError(null);
     try {
-      await update(ref(db, `sales/${editing.id}`), {
+      await updateShopSale(editing.id, {
         productName: name,
         mrp,
         salePrice,
@@ -207,7 +203,7 @@ export default function SalesReportPage() {
   const deleteSale = async (row: ProductSaleRow) => {
     if (!await confirmAction({ title: "Delete this sale entry?", message: `The sale entry for “${row.product}” will be permanently removed.`, confirmLabel: "Delete entry", cancelLabel: "Keep entry", tone: "danger" })) return;
     try {
-      await remove(ref(db, `sales/${row.id}`));
+      await deleteShopSale(row.id);
       triggerActionRefresh();
       showToast("success", "Sale entry deleted.");
     } catch (e) {

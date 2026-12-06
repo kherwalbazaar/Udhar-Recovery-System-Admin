@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ref } from "firebase/database";
 import { ShoppingCart, Search, ArrowRight } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import PageBackButton from "@/components/PageBackButton";
-import { db } from "@/lib/firebase";
 import { onValueWithCache, CACHE_KEYS } from "@/lib/cache";
 
 type RawMap = Record<string, Record<string, unknown>> | null;
@@ -56,7 +54,6 @@ export default function AllSalesPage() {
 
   useEffect(() => {
     const unsub = onValueWithCache(
-      ref(db, "sales"),
       CACHE_KEYS.SALES,
       (snap) => {
         const raw = (snap.val() as RawMap) ?? null;

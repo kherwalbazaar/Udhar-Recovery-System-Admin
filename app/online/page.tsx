@@ -25,8 +25,6 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { onValue, ref } from "firebase/database";
-import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
 import {
   mergeOnlineCustomersWithKhata,
@@ -356,24 +354,8 @@ export default function OnlineAdminPage() {
     void loadGallery();
   }, [loadCommerce, loadProducts, loadGallery]);
 
-  // Real-time listener for new/updated customer profiles in Firebase RTDB
-  // and Supabase Realtime subscriptions across orders, customers, catalog, gallery
+  // Supabase Realtime subscriptions across orders, customers, catalog, gallery
   useEffect(() => {
-    let initialFire = true;
-    const unsubFb = onValue(ref(db, "online/customers"), () => {
-      if (initialFire) {
-        initialFire = false;
-        return;
-      }
-      void mergeOnlineCustomersWithKhata(
-        ordersRef.current,
-        registeredProfilesRef.current,
-        { writeBack: false }
-      ).then((merged) => {
-        setCustomers(merged);
-      });
-    });
-
     let commerceTimer: ReturnType<typeof setTimeout> | null = null;
     let catalogTimer: ReturnType<typeof setTimeout> | null = null;
     let galleryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -403,7 +385,6 @@ export default function OnlineAdminPage() {
     });
 
     return () => {
-      unsubFb();
       unsubSb();
       if (commerceTimer) clearTimeout(commerceTimer);
       if (catalogTimer) clearTimeout(catalogTimer);
@@ -561,16 +542,6 @@ export default function OnlineAdminPage() {
 
           <div className="flex shrink-0 items-center gap-2">
             <span
-              className={`hidden md:inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
-                syncStatus.firebaseConnected
-                  ? "border-emerald-300/40 bg-emerald-500/20 text-emerald-50"
-                  : "border-white/20 bg-white/10 text-pink-100"
-              }`}
-              title="Firebase Realtime Database sync status"
-            >
-              {syncStatus.firebaseConnected ? "Firebase Synced" : "Firebase Connecting"}
-            </span>
-            <span
               className={`hidden lg:inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
                 syncStatus.supabaseConnected
                   ? "border-emerald-300/40 bg-emerald-500/20 text-emerald-50"
@@ -585,24 +556,22 @@ export default function OnlineAdminPage() {
             </span>
             <span
               className={`hidden sm:inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
-                storeConnected ||
-                syncStatus.supabaseConnected ||
-                syncStatus.firebaseConnected
+                storeConnected || syncStatus.supabaseConnected
                   ? "border-emerald-300/40 bg-emerald-500/20 text-emerald-50"
                   : "border-amber-300/40 bg-amber-500/20 text-amber-50"
               }`}
               title={
                 storeConnected
-                  ? "Linked to local Kherwal Bazaar Online store + cloud databases"
-                  : syncStatus.supabaseConnected || syncStatus.firebaseConnected
-                    ? "Synced via cloud databases (Supabase / Firebase)"
-                    : "Local store file missing and cloud databases disconnected"
+                  ? "Linked to local Kherwal Bazaar Online store + Supabase database"
+                  : syncStatus.supabaseConnected
+                    ? "Synced via Kherwal Bazaar Online Supabase database"
+                    : "Local store file missing and Supabase disconnected"
               }
             >
               {storeConnected
                 ? "Store Linked"
-                : syncStatus.supabaseConnected || syncStatus.firebaseConnected
-                  ? "Cloud Store Synced"
+                : syncStatus.supabaseConnected
+                  ? "Supabase Store Synced"
                   : "Store Missing"}
             </span>
             <button

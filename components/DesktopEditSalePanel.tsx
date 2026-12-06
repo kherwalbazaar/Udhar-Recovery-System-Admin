@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { onValue, ref, remove, update } from "firebase/database";
 import { Edit2 } from "lucide-react";
-import { db } from "@/lib/firebase";
-import { triggerActionRefresh } from "@/lib/cache";
+import { CACHE_KEYS, onValueWithCache, triggerActionRefresh } from "@/lib/cache";
+import { deleteShopSale, updateShopSale } from "@/lib/supabase-db";
 import { useToast } from "@/components/ToastProvider";
 
 interface SaleRecord {
@@ -57,9 +56,8 @@ export default function DesktopEditSalePanel() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    const salesRef = ref(db, "sales");
-    const unsub = onValue(salesRef, (snap) => {
-      const data: Record<string, Omit<SaleRecord, "id">> | null = snap.val();
+    const unsub = onValueWithCache(CACHE_KEYS.SALES, (snap) => {
+      const data = snap.val() as Record<string, Omit<SaleRecord, "id">> | null;
       setSales(
         data
           ? Object.entries(data)
@@ -83,7 +81,7 @@ export default function DesktopEditSalePanel() {
     }
     setSaving(true);
     try {
-      await update(ref(db, `sales/${editingSale.id}`), {
+      await updateShopSale(editingSale.id, {
         productName: editSaleForm.productName.trim(),
         mrp: Number(editSaleForm.mrp),
         sale: Number(editSaleForm.sale),
@@ -106,7 +104,7 @@ export default function DesktopEditSalePanel() {
     if (!editingSale) return;
     setSaving(true);
     try {
-      await remove(ref(db, `sales/${editingSale.id}`));
+      await deleteShopSale(editingSale.id);
       triggerActionRefresh();
       showToast("success", "Sale deleted.");
       setEditingSale(null);

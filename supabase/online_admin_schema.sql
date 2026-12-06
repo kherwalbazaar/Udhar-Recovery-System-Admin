@@ -4,7 +4,7 @@
 -- Paste into Supabase SQL Editor -> Run (safe & idempotent for new or existing DB)
 -- =============================================================================
 
--- 1. Tables
+-- 1. Online Store Tables
 CREATE TABLE IF NOT EXISTS public.amount_value (
   id BIGSERIAL PRIMARY KEY,
   amount NUMERIC NOT NULL DEFAULT 0,
@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS public.online_customers (
   ),
   wallet_balance NUMERIC NOT NULL DEFAULT 0,
   wallet_transactions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  blocked BOOLEAN NOT NULL DEFAULT false,
+  blocked_at TIMESTAMPTZ,
   khata_customer_id TEXT,
   order_count INTEGER NOT NULL DEFAULT 0,
   total_spent NUMERIC NOT NULL DEFAULT 0,
@@ -152,14 +154,191 @@ CREATE TABLE IF NOT EXISTS public.refund_records (
   refunded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 2. Safe Column Migrations (for existing tables)
+-- 2. Udhar Recovery System Admin Tables (Customers, Inventory, POS, Suppliers, Cashbook, Settings)
+CREATE TABLE IF NOT EXISTS public.shop_customers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  address TEXT DEFAULT '',
+  collection_type TEXT DEFAULT '',
+  frequency TEXT,
+  num_installments INTEGER,
+  start_date TEXT DEFAULT '',
+  payment_method TEXT DEFAULT '',
+  penalty_option TEXT DEFAULT '',
+  total_amount NUMERIC NOT NULL DEFAULT 0,
+  reminder_date TEXT,
+  items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_customer_transactions (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES public.shop_customers(id) ON DELETE CASCADE,
+  item_name TEXT NOT NULL DEFAULT '',
+  amount NUMERIC NOT NULL DEFAULT 0,
+  date TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT 'gave',
+  created_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_products (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  origin TEXT,
+  barcode TEXT,
+  qr_code TEXT,
+  category TEXT,
+  brand TEXT,
+  unit TEXT,
+  hsn TEXT,
+  mrp NUMERIC NOT NULL DEFAULT 0,
+  cost NUMERIC,
+  sale NUMERIC,
+  tax NUMERIC,
+  profit_margin NUMERIC,
+  discount NUMERIC,
+  stock NUMERIC,
+  reorder_level NUMERIC,
+  stock_location TEXT,
+  description TEXT,
+  supplier TEXT,
+  rack TEXT,
+  warranty TEXT,
+  active BOOLEAN NOT NULL DEFAULT true,
+  track_stock BOOLEAN NOT NULL DEFAULT true,
+  created_at BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_product_categories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_sales (
+  id TEXT PRIMARY KEY,
+  product_name TEXT NOT NULL DEFAULT '',
+  mrp NUMERIC NOT NULL DEFAULT 0,
+  sale_price NUMERIC,
+  quantity NUMERIC NOT NULL DEFAULT 1,
+  sale NUMERIC NOT NULL DEFAULT 0,
+  date TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL DEFAULT 0,
+  note TEXT,
+  payment_method TEXT,
+  invoice_no TEXT,
+  customer_id TEXT,
+  customer_name TEXT,
+  sale_type TEXT,
+  source TEXT,
+  order_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_suppliers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  address TEXT DEFAULT '',
+  collection_type TEXT DEFAULT 'General',
+  total_amount NUMERIC NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_supplier_transactions (
+  id TEXT PRIMARY KEY,
+  supplier_id TEXT NOT NULL REFERENCES public.shop_suppliers(id) ON DELETE CASCADE,
+  item_name TEXT NOT NULL DEFAULT '',
+  amount NUMERIC NOT NULL DEFAULT 0,
+  date TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT 'purchase',
+  created_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_supplier_products (
+  id TEXT PRIMARY KEY,
+  supplier_id TEXT NOT NULL REFERENCES public.shop_suppliers(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  purchase NUMERIC NOT NULL DEFAULT 0,
+  barcode TEXT DEFAULT '',
+  mrp NUMERIC NOT NULL DEFAULT 0,
+  sale NUMERIC NOT NULL DEFAULT 0,
+  size TEXT DEFAULT '',
+  quantity NUMERIC NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_cashbook (
+  id TEXT PRIMARY KEY,
+  amount NUMERIC NOT NULL DEFAULT 0,
+  category TEXT DEFAULT '',
+  mode TEXT DEFAULT 'cash',
+  remark TEXT DEFAULT '',
+  date TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT 'in',
+  bill_id TEXT,
+  source TEXT,
+  order_id TEXT,
+  created_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_reminders (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL,
+  customer_name TEXT NOT NULL DEFAULT '',
+  phone TEXT DEFAULT '',
+  due_amount NUMERIC NOT NULL DEFAULT 0,
+  reminder_date TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_pending_bills (
+  id TEXT PRIMARY KEY,
+  name TEXT DEFAULT '',
+  mobile TEXT DEFAULT '',
+  address TEXT DEFAULT '',
+  is_saved BOOLEAN NOT NULL DEFAULT false,
+  items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  title TEXT DEFAULT 'Bill 1',
+  customer JSONB,
+  invoice_no TEXT,
+  payment_mode TEXT DEFAULT 'Cash',
+  cgst_amount NUMERIC NOT NULL DEFAULT 0,
+  received NUMERIC NOT NULL DEFAULT 0,
+  received_touched BOOLEAN NOT NULL DEFAULT false,
+  updated_at BIGINT NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  completed_at BIGINT
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_completed_bills (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'COMPLETED',
+  invoice_no TEXT,
+  started_at BIGINT,
+  completed_at BIGINT
+);
+
+CREATE TABLE IF NOT EXISTS public.shop_settings (
+  id TEXT PRIMARY KEY DEFAULT 'default',
+  shop JSONB NOT NULL DEFAULT '{}'::jsonb,
+  billing JSONB NOT NULL DEFAULT '{}'::jsonb,
+  reminders JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at BIGINT
+);
+
+-- 3. Safe Column Migrations (for existing tables)
 ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS wallet_balance NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS wallet_transactions JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS blocked BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS wallet_used INTEGER NOT NULL DEFAULT 0;
 
--- 3. Indexes
+-- 4. Indexes
 CREATE INDEX IF NOT EXISTS idx_online_products_category ON public.online_products (category);
 CREATE INDEX IF NOT EXISTS idx_online_customers_email ON public.online_customers (email);
 CREATE INDEX IF NOT EXISTS idx_online_customers_uid ON public.online_customers (uid);
@@ -168,17 +347,28 @@ CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders (order_status, pay
 CREATE INDEX IF NOT EXISTS idx_tx_order_id ON public.payment_transactions (order_id);
 CREATE INDEX IF NOT EXISTS idx_refund_order_id ON public.refund_records (order_id);
 
--- 3. Default Settings Seed (for fresh Supabase project)
+CREATE INDEX IF NOT EXISTS idx_shop_cust_tx_customer_id ON public.shop_customer_transactions (customer_id);
+CREATE INDEX IF NOT EXISTS idx_shop_cust_tx_created_at ON public.shop_customer_transactions (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_shop_products_name ON public.shop_products (name);
+CREATE INDEX IF NOT EXISTS idx_shop_sales_created_at ON public.shop_sales (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_shop_sales_date ON public.shop_sales (date);
+CREATE INDEX IF NOT EXISTS idx_shop_sup_tx_supplier_id ON public.shop_supplier_transactions (supplier_id);
+CREATE INDEX IF NOT EXISTS idx_shop_sup_prod_supplier_id ON public.shop_supplier_products (supplier_id);
+CREATE INDEX IF NOT EXISTS idx_shop_cashbook_created_at ON public.shop_cashbook (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_shop_reminders_customer_id ON public.shop_reminders (customer_id);
+CREATE INDEX IF NOT EXISTS idx_shop_pending_bills_status ON public.shop_pending_bills (status, updated_at DESC);
+
+-- 5. Default Settings Seed (for fresh Supabase project)
 INSERT INTO public.payment_charge_settings (id)
 VALUES ('default')
 ON CONFLICT (id) DO NOTHING;
 
--- 4. Schema & Table Grants
+-- 6. Schema & Table Grants
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
--- 5. Row Level Security (RLS) Policies
+-- 7. Row Level Security (RLS) Policies
 ALTER TABLE public.amount_value ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.online_categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.online_products ENABLE ROW LEVEL SECURITY;
@@ -188,6 +378,19 @@ ALTER TABLE public.payment_charge_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.refund_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_customer_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_product_categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_sales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_suppliers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_supplier_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_supplier_products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_cashbook ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_reminders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_pending_bills ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_completed_bills ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_settings ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Allow full access" ON public.amount_value;
 CREATE POLICY "Allow full access" ON public.amount_value FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
@@ -216,7 +419,46 @@ CREATE POLICY "Allow full access" ON public.payment_transactions FOR ALL TO anon
 DROP POLICY IF EXISTS "Allow full access" ON public.refund_records;
 CREATE POLICY "Allow full access" ON public.refund_records FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
--- 6. Supabase Realtime Publication
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_customers;
+CREATE POLICY "Allow full access" ON public.shop_customers FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_customer_transactions;
+CREATE POLICY "Allow full access" ON public.shop_customer_transactions FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_products;
+CREATE POLICY "Allow full access" ON public.shop_products FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_product_categories;
+CREATE POLICY "Allow full access" ON public.shop_product_categories FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_sales;
+CREATE POLICY "Allow full access" ON public.shop_sales FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_suppliers;
+CREATE POLICY "Allow full access" ON public.shop_suppliers FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_supplier_transactions;
+CREATE POLICY "Allow full access" ON public.shop_supplier_transactions FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_supplier_products;
+CREATE POLICY "Allow full access" ON public.shop_supplier_products FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_cashbook;
+CREATE POLICY "Allow full access" ON public.shop_cashbook FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_reminders;
+CREATE POLICY "Allow full access" ON public.shop_reminders FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_pending_bills;
+CREATE POLICY "Allow full access" ON public.shop_pending_bills FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_completed_bills;
+CREATE POLICY "Allow full access" ON public.shop_completed_bills FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.shop_settings;
+CREATE POLICY "Allow full access" ON public.shop_settings FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+-- 8. Supabase Realtime Publication
 DO $$
 DECLARE
   tbl TEXT;
@@ -228,7 +470,20 @@ DECLARE
     'payment_charge_settings',
     'orders',
     'payment_transactions',
-    'refund_records'
+    'refund_records',
+    'shop_customers',
+    'shop_customer_transactions',
+    'shop_products',
+    'shop_product_categories',
+    'shop_sales',
+    'shop_suppliers',
+    'shop_supplier_transactions',
+    'shop_supplier_products',
+    'shop_cashbook',
+    'shop_reminders',
+    'shop_pending_bills',
+    'shop_completed_bills',
+    'shop_settings'
   ];
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
@@ -245,3 +500,161 @@ BEGIN
     END LOOP;
   END IF;
 END $$;
+
+-- 9. Admin Panel Login Users & Credential Verification RPCs
+-- Default Admin ID: admin@kherwalbazaar.com (username: admin), Password: 54557735
+CREATE TABLE IF NOT EXISTS public.admin_users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  username TEXT NOT NULL DEFAULT 'admin',
+  password_hash TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'admin',
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  user_id UUID,
+  last_login_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT 'admin';
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS user_id UUID;
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
+ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+CREATE INDEX IF NOT EXISTS idx_admin_users_email_lower ON public.admin_users (lower(email));
+CREATE INDEX IF NOT EXISTS idx_admin_users_username_lower ON public.admin_users (lower(username));
+
+INSERT INTO public.admin_users (id, email, username, password_hash, role, is_active)
+VALUES (
+  'admin-default',
+  'admin@kherwalbazaar.com',
+  'admin',
+  encode(sha256(convert_to('54557735', 'UTF8')), 'hex'),
+  'admin',
+  true
+)
+ON CONFLICT (email) DO UPDATE SET
+  username = COALESCE(NULLIF(public.admin_users.username, ''), EXCLUDED.username),
+  password_hash = COALESCE(NULLIF(public.admin_users.password_hash, ''), EXCLUDED.password_hash),
+  role = 'admin',
+  is_active = true,
+  updated_at = now();
+
+ALTER TABLE public.admin_users ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.admin_users FROM PUBLIC, anon;
+GRANT SELECT ON public.admin_users TO authenticated;
+
+DROP POLICY IF EXISTS "Admins can read their own admin user row" ON public.admin_users;
+CREATE POLICY "Admins can read their own admin user row"
+  ON public.admin_users
+  FOR SELECT
+  TO authenticated
+  USING (
+    role = 'admin'
+    AND (
+      user_id = auth.uid()
+      OR (
+        user_id IS NULL
+        AND lower(email) = lower(auth.jwt() ->> 'email')
+      )
+    )
+  );
+
+CREATE OR REPLACE FUNCTION public.verify_admin_login(
+  p_identifier TEXT,
+  p_password TEXT
+)
+RETURNS TABLE (
+  ok BOOLEAN,
+  id TEXT,
+  email TEXT,
+  username TEXT,
+  role TEXT
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  clean_identifier TEXT := lower(regexp_replace(coalesce(p_identifier, ''), '\s+', '', 'g'));
+  clean_password TEXT := trim(coalesce(p_password, ''));
+  hashed_input TEXT;
+  matched RECORD;
+BEGIN
+  IF clean_identifier = '' OR clean_password = '' THEN
+    RETURN QUERY SELECT false, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT;
+    RETURN;
+  END IF;
+
+  hashed_input := encode(sha256(convert_to(clean_password, 'UTF8')), 'hex');
+
+  SELECT a.id, a.email, a.username, a.role, a.password_hash
+  INTO matched
+  FROM public.admin_users a
+  WHERE a.is_active = true
+    AND a.role = 'admin'
+    AND (
+      lower(a.email) = clean_identifier
+      OR lower(a.username) = clean_identifier
+    )
+  LIMIT 1;
+
+  IF NOT FOUND OR matched.password_hash IS NULL OR matched.password_hash <> hashed_input THEN
+    RETURN QUERY SELECT false, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT;
+    RETURN;
+  END IF;
+
+  UPDATE public.admin_users
+  SET last_login_at = now(),
+      updated_at = now()
+  WHERE public.admin_users.id = matched.id;
+
+  RETURN QUERY SELECT true, matched.id, matched.email, matched.username, matched.role;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.verify_admin_login(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.verify_admin_login(TEXT, TEXT) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.change_admin_password(
+  p_email TEXT,
+  p_current_password TEXT,
+  p_new_password TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  clean_email TEXT := lower(trim(coalesce(p_email, '')));
+  clean_current TEXT := trim(coalesce(p_current_password, ''));
+  clean_new TEXT := trim(coalesce(p_new_password, ''));
+  current_hash TEXT;
+  new_hash TEXT;
+  updated_id TEXT;
+BEGIN
+  IF clean_email = '' OR clean_current = '' OR length(clean_new) < 6 THEN
+    RETURN false;
+  END IF;
+
+  current_hash := encode(sha256(convert_to(clean_current, 'UTF8')), 'hex');
+  new_hash := encode(sha256(convert_to(clean_new, 'UTF8')), 'hex');
+
+  UPDATE public.admin_users
+  SET password_hash = new_hash,
+      updated_at = now()
+  WHERE lower(email) = clean_email
+    AND is_active = true
+    AND role = 'admin'
+    AND password_hash = current_hash
+  RETURNING id INTO updated_id;
+
+  RETURN updated_id IS NOT NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.change_admin_password(TEXT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.change_admin_password(TEXT, TEXT, TEXT) TO anon, authenticated;

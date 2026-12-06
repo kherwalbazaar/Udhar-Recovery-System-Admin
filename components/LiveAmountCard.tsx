@@ -2,8 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { Radio } from "lucide-react";
-import { ref as dbRef } from "firebase/database";
-import { db } from "@/lib/firebase";
 import { onValueWithCache, CACHE_KEYS } from "@/lib/cache";
 import { supabase } from "@/lib/supabase";
 
@@ -137,10 +135,8 @@ export default function LiveAmountCard({
       }
     };
 
-    // Subscribe to Firebase sales with instant offline cache hydration
-    const salesRef = dbRef(db, "sales");
-    const unsubscribeFirebase = onValueWithCache(
-      salesRef,
+    // Subscribe to Supabase sales with instant offline cache hydration
+    const unsubscribeSales = onValueWithCache(
       CACHE_KEYS.SALES,
       (snap) => {
         if (!isMounted) return;
@@ -153,14 +149,13 @@ export default function LiveAmountCard({
           setConnectionStatus("connected");
           setQueryError(null);
         } else {
-          // If no sales exist in Firebase, try Supabase fallback
           void fallbackToSupabase();
           setConnectionStatus("connected");
         }
       },
       (error) => {
         if (!isMounted) return;
-        console.warn("Could not read sales from Firebase", error);
+        console.warn("Could not read sales from Supabase", error);
         setConnectionStatus("unavailable");
         setQueryError("Could not load latest bill amount.");
         void fallbackToSupabase();
@@ -169,7 +164,7 @@ export default function LiveAmountCard({
 
     return () => {
       isMounted = false;
-      unsubscribeFirebase();
+      unsubscribeSales();
     };
   }, []);
 

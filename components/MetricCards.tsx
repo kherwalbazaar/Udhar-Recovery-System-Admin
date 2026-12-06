@@ -1,8 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ref } from "firebase/database";
-import { db } from "@/lib/firebase";
 import { onValueWithCache, CACHE_KEYS } from "@/lib/cache";
 import {
   buildMetrics,
@@ -57,10 +55,6 @@ export default function MetricCards() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const salesRef = ref(db, "sales");
-    const customersRef = ref(db, "customers");
-    const productsRef = ref(db, "products");
-
     let salesData: RawMap = null;
     let customersData: RawMap = null;
     let productsData: RawMap = null;
@@ -75,7 +69,6 @@ export default function MetricCards() {
     const onError = (err: Error) => setError(err.message);
 
     const unsubSales = onValueWithCache(
-      salesRef,
       CACHE_KEYS.SALES,
       (snap) => {
         salesData = (snap.val() as RawMap) ?? null;
@@ -84,7 +77,6 @@ export default function MetricCards() {
       onError
     );
     const unsubCustomers = onValueWithCache(
-      customersRef,
       CACHE_KEYS.CUSTOMERS,
       (snap) => {
         customersData = (snap.val() as RawMap) ?? null;
@@ -93,7 +85,6 @@ export default function MetricCards() {
       onError
     );
     const unsubProducts = onValueWithCache(
-      productsRef,
       CACHE_KEYS.PRODUCTS,
       (snap) => {
         productsData = (snap.val() as RawMap) ?? null;

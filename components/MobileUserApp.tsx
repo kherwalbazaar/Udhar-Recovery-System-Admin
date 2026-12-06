@@ -4,8 +4,22 @@ import { useEffect, useState, useRef, useMemo } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ref, push, set, onValue } from 'firebase/database';
-import { db } from '@/lib/firebase';
+import { CACHE_KEYS, onValueWithCache, triggerActionRefresh } from '@/lib/cache';
+import {
+  deleteShopCashbookEntry,
+  deleteShopCustomer,
+  deleteShopCustomerTransaction,
+  deleteShopSale,
+  fetchShopCustomerTransactions,
+  generateShopId,
+  insertShopCashbookEntries,
+  insertShopCustomerTransactions,
+  recalculateShopCustomerBalance,
+  updateShopCustomerFields,
+  updateShopCustomerTransaction,
+  updateShopSale,
+  upsertShopCustomer,
+} from '@/lib/supabase-db';
 import { signOut } from '@/lib/auth';
 import {
   buildUpiPaymentUrl,
@@ -410,9 +424,8 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   }, [catalogProducts, sales, customers]);
 
   useEffect(() => {
-    const cashRef = ref(db, 'cashbook');
-    const unsubCash = onValue(cashRef, (snap) => {
-      const data: Record<string, Omit<CashEntry, 'id'>> | null = snap.val();
+    const unsubCash = onValueWithCache(CACHE_KEYS.CASHBOOK, (snap) => {
+      const data = snap.val() as Record<string, Omit<CashEntry, 'id'>> | null;
       if (data) {
         const list = Object.entries(data)
           .filter(([id]) => id !== '_persist')
@@ -429,16 +442,18 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   const saveCashEntry = async () => {
     const amt = Number(cashForm.amount);
     if (isNaN(amt) || amt <= 0) return;
-    const cashRef = push(ref(db, 'cashbook'));
-    await set(cashRef, {
-      type: cashType,
-      amount: amt,
-      category: cashForm.category || (cashType === 'in' ? 'Cash Received' : 'Expense'),
-      remark: cashForm.remark.trim(),
-      date: cashForm.date || today(),
-      mode: cashForm.mode,
-      createdAt: Date.now(),
-    });
+    await insertShopCashbookEntries([
+      {
+        type: cashType,
+        amount: amt,
+        category: cashForm.category || (cashType === 'in' ? 'Cash Received' : 'Expense'),
+        remark: cashForm.remark.trim(),
+        date: cashForm.date || today(),
+        mode: cashForm.mode,
+        createdAt: Date.now(),
+      },
+    ]);
+    triggerActionRefresh();
     setShowCashModal(false);
     setCashForm({
       amount: '',
@@ -450,13 +465,13 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   };
 
   const deleteCashEntry = async (id: string) => {
-    const { remove: removeDb } = await import('firebase/database');
-    await removeDb(ref(db, `cashbook/${id}`));
+    await deleteShopCashbookEntry(id);
+    triggerActionRefresh();
   };
 
   const deleteCustomer = async (id: string) => {
-    const { remove: removeDb } = await import('firebase/database');
-    await removeDb(ref(db, `customers/${id}`));
+    await deleteShopCustomer(id);
+    triggerActionRefresh();
     setShowDeleteConfirm(false);
     setShowCustomerDetailsPage(false);
     setIsEditingCustomerProfile(false);
@@ -476,13 +491,13 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
 
   const saveCustomerProfile = async () => {
     if (!selectedCustomer || !editCustomerForm.name.trim() || !editCustomerForm.phone.trim()) return;
-    const { ref: dbRef, update } = await import('firebase/database');
     const updatedData = {
       name: editCustomerForm.name.trim(),
       phone: editCustomerForm.phone.trim(),
       address: editCustomerForm.address.trim(),
     };
-    await update(dbRef(db, `customers/${selectedCustomer.id}`), updatedData);
+    await updateShopCustomerFields(selectedCustomer.id, updatedData);
+    triggerActionRefresh();
     setSelectedCustomer((prev) => (prev ? { ...prev, ...updatedData } : null));
     setIsEditingCustomerProfile(false);
   };
@@ -574,7 +589,7 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   const saveCustomer = async () => {
     if (!formData.customerName.trim() || !formData.customerPhone.trim()) return;
     const now = Date.now();
-    const customerRef = push(ref(db, 'customers'));
+    const id = generateShopId('cust');
     const data: SavedData = {
       name: formData.customerName.trim(),
       phone: formData.customerPhone.trim(),
@@ -589,58 +604,50 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
       penaltyOption: 'none',
       createdAt: now,
     };
-    await set(customerRef, data);
+    await upsertShopCustomer({
+      id,
+      name: data.name,
+      phone: data.phone,
+      address: data.address,
+      items: data.items,
+      totalAmount: data.totalAmount,
+      collectionType: data.collectionType,
+      frequency: data.frequency,
+      numInstallments: data.numInstallments != null ? Number(data.numInstallments) || null : null,
+      startDate: data.startDate,
+      paymentMethod: data.paymentMethod,
+      penaltyOption: data.penaltyOption,
+      createdAt: now,
+    });
+    triggerActionRefresh();
     setSavedData(data);
     setShowSuccess(true);
   };
 
   const recalculateDue = async (customerId: string) => {
-    const { ref: dbRef, get } = await import('firebase/database');
-    const tRef = dbRef(db, `customers/${customerId}/transactions`);
-    const cRef = dbRef(db, `customers/${customerId}`);
-    const [tSnap, cSnap] = await Promise.all([get(tRef), get(cRef)]);
-    const tData: Record<string, Omit<Transaction, 'id'>> | null = tSnap.val();
-    const cData: Record<string, unknown> | null = cSnap.val();
-    if (!cData) return 0;
-    const allTrans: { amount: number; type: string; createdAt: number }[] = tData ? Object.values(tData) : [];
-    const itemsArr: Item[] = (cData?.items as Item[]) || [];
-    const baseCreatedAt = (cData?.createdAt as number) || Date.now();
-    const itemEntries = itemsArr.map((item: Item, idx) => ({
-      amount: item.price * item.qty,
-      type: 'gave' as const,
-      createdAt: item.createdAt || baseCreatedAt + idx,
-    }));
-    const combined = [...itemEntries, ...allTrans].sort((a, b) => a.createdAt - b.createdAt);
-    let due = 0;
-    for (const entry of combined) {
-      if (entry.type === 'gave') due += entry.amount;
-      else if (entry.type === 'got') due -= entry.amount;
-    }
-    if (isNaN(due)) due = 0;
-    await set(cRef, { ...cData, totalAmount: due });
-    return due;
+    return recalculateShopCustomerBalance(customerId);
   };
 
   const saveTransaction = async () => {
     if (!transData.amount || !transData.itemName || !transData.date || !selectedCustomer) return;
     const amt = Number(transData.amount);
     if (isNaN(amt) || amt <= 0) return;
-    const transRef = push(ref(db, `customers/${selectedCustomer.id}/transactions`));
-    await set(transRef, {
-      type: transactionType,
-      amount: amt,
-      itemName: transData.itemName,
-      date: transData.date,
-      createdAt: Date.now(),
-    });
+    await insertShopCustomerTransactions([
+      {
+        customerId: selectedCustomer.id,
+        type: transactionType,
+        amount: amt,
+        itemName: transData.itemName,
+        date: transData.date,
+        createdAt: Date.now(),
+      },
+    ]);
     await recalculateDue(selectedCustomer.id);
-    const { ref: dbRef, get } = await import('firebase/database');
-    const freshSnap = await get(dbRef(db, `customers/${selectedCustomer.id}/transactions`));
-    const freshData: Record<string, Omit<Transaction, 'id'>> | null = freshSnap.val();
-    const tList = freshData ? Object.entries(freshData).map(([id, v]) => ({ id, ...v } as Transaction)) : [];
+    const tList = await fetchShopCustomerTransactions(selectedCustomer.id);
     setCustomerTransactions(tList);
     const newBal = calculateBalance(selectedCustomer, tList);
     setCustomerBalances((prev) => ({ ...prev, [selectedCustomer.id]: newBal }));
+    triggerActionRefresh();
     setShowTransactionForm(false);
     setTransData({ amount: '', itemName: '', date: today() });
   };
@@ -657,9 +664,8 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   };
 
   useEffect(() => {
-    const salesRef = ref(db, 'sales');
-    const unsubSales = onValue(salesRef, (snap) => {
-      const data: Record<string, Omit<SaleRecord, 'id'>> | null = snap.val();
+    const unsubSales = onValueWithCache(CACHE_KEYS.SALES, (snap) => {
+      const data = snap.val() as Record<string, Omit<SaleRecord, 'id'>> | null;
       setSales(
         data
           ? Object.entries(data)
@@ -673,8 +679,7 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   }, []);
 
   useEffect(() => {
-    const productsRef = ref(db, 'products');
-    const unsubProducts = onValue(productsRef, (snap) => {
+    const unsubProducts = onValueWithCache(CACHE_KEYS.PRODUCTS, (snap) => {
       const data = snap.val() as Record<string, Record<string, unknown>> | null;
       if (!data) {
         setCatalogProducts([]);
@@ -697,41 +702,37 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
   }, []);
 
   useEffect(() => {
-    const customersRef = ref(db, 'customers');
-    const unsubCustomers = onValue(customersRef, (snapshot) => {
-      const data: Record<string, Omit<Customer, 'id'>> | null = snapshot.val();
+    const unsubCustomers = onValueWithCache(CACHE_KEYS.CUSTOMERS, (snapshot) => {
+      const data = snapshot.val() as
+        | Record<string, Omit<Customer, 'id'> & { transactions?: Record<string, Transaction> }>
+        | null;
       if (data) {
         const list = Object.entries(data)
           .filter(([id]) => id !== '_persist')
           .map(([id, val]) => ({ id, ...val }));
         setCustomers(list);
+
+        const nextBalances: Record<string, number> = {};
+        const nextLastTrans: Record<string, number> = {};
+        for (const customer of list) {
+          const tData = customer.transactions;
+          const trans = tData ? Object.values(tData) : [];
+          nextBalances[customer.id] = calculateBalance(customer, trans);
+          const lastTrans = trans.reduce((max, t) => (t.createdAt > max ? t.createdAt : max), 0);
+          nextLastTrans[customer.id] = lastTrans || customer.createdAt;
+        }
+        setCustomerBalances(nextBalances);
+        setCustomerLastTrans(nextLastTrans);
       } else {
         setCustomers([]);
+        setCustomerBalances({});
+        setCustomerLastTrans({});
       }
     });
     return () => {
       unsubCustomers();
     };
   }, []);
-
-  useEffect(() => {
-    const unsubs: (() => void)[] = [];
-    customers.forEach((customer) => {
-      const tRef = ref(db, `customers/${customer.id}/transactions`);
-      const unsub = onValue(tRef, (snap) => {
-        const tData: Record<string, Omit<Transaction, 'id'>> | null = snap.val();
-        const trans = tData ? Object.values(tData) : [];
-        const balance = calculateBalance(customer, trans);
-        setCustomerBalances((prev) => ({ ...prev, [customer.id]: balance }));
-        const lastTrans = trans.reduce((max, t) => (t.createdAt > max ? t.createdAt : max), 0);
-        setCustomerLastTrans((prev) => ({ ...prev, [customer.id]: lastTrans || customer.createdAt }));
-      });
-      unsubs.push(unsub);
-    });
-    return () => {
-      unsubs.forEach((fn) => fn());
-    };
-  }, [customers]);
 
   const upcomingCustomers = useMemo(() => {
     const todayDate = new Date();
@@ -1003,14 +1004,12 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
               setSelectedCustomer(customer);
               setActiveTab('detail');
               if (transListenerRef.current) transListenerRef.current();
-              import('firebase/database').then(({ ref: dbRef, onValue: dbOnValue }) => {
-                const tRef = dbRef(db, `customers/${customer.id}/transactions`);
-                transListenerRef.current = dbOnValue(tRef, (snap) => {
-                  const d: Record<string, Omit<Transaction, 'id'>> | null = snap.val();
-                  setCustomerTransactions(
-                    d ? Object.entries(d).map(([id, v]) => ({ id, ...v } as Transaction)) : [],
-                  );
-                });
+              transListenerRef.current = onValueWithCache(CACHE_KEYS.CUSTOMERS, (snap) => {
+                const all = snap.val() as Record<string, { transactions?: Record<string, Omit<Transaction, 'id'>> }> | null;
+                const d = all?.[customer.id]?.transactions ?? null;
+                setCustomerTransactions(
+                  d ? Object.entries(d).map(([id, v]) => ({ id, ...v } as Transaction)) : [],
+                );
               });
             };
             return (
@@ -1478,19 +1477,21 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
     if (!editingTrans || !selectedCustomer) return;
     const amt = Number(editTransForm.amount);
     if (!editTransForm.itemName || isNaN(amt) || amt <= 0 || !editTransForm.date) return;
-    const { ref: dbRef, update } = await import('firebase/database');
-    await update(dbRef(db, `customers/${selectedCustomer.id}/transactions/${editingTrans.id}`), {
+    await updateShopCustomerTransaction(editingTrans.id, {
       itemName: editTransForm.itemName,
       amount: amt,
       date: editTransForm.date,
     });
+    await recalculateDue(selectedCustomer.id);
+    triggerActionRefresh();
     setEditingTrans(null);
   };
 
   const deleteTrans = async () => {
     if (!editingTrans || !selectedCustomer || editingTrans.isLegacyItem) return;
-    const { ref: dbRef, remove } = await import('firebase/database');
-    await remove(dbRef(db, `customers/${selectedCustomer.id}/transactions/${editingTrans.id}`));
+    await deleteShopCustomerTransaction(editingTrans.id);
+    await recalculateDue(selectedCustomer.id);
+    triggerActionRefresh();
     setEditingTrans(null);
   };
 
@@ -1854,20 +1855,20 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
 
   const updateSale = async () => {
     if (!editingSale || !editSaleForm.productName || !editSaleForm.mrp || !editSaleForm.sale) return;
-    const { ref: dbRef, update } = await import('firebase/database');
-    await update(dbRef(db, `sales/${editingSale.id}`), {
+    await updateShopSale(editingSale.id, {
       productName: editSaleForm.productName,
       mrp: Number(editSaleForm.mrp),
       sale: Number(editSaleForm.sale),
     });
+    triggerActionRefresh();
     setEditingSale(null);
     setEditSaleForm({ productName: '', mrp: '', sale: '' });
   };
 
   const deleteSale = async () => {
     if (!editingSale) return;
-    const { ref: dbRef, remove } = await import('firebase/database');
-    await remove(dbRef(db, `sales/${editingSale.id}`));
+    await deleteShopSale(editingSale.id);
+    triggerActionRefresh();
     setEditingSale(null);
     setEditSaleForm({ productName: '', mrp: '', sale: '' });
   };
@@ -2277,15 +2278,13 @@ export default function MobileUserApp({ currentPath }: { currentPath: string }) 
                       onClick={() => {
                         setSelectedCustomer(c);
                         setActiveTab('detail');
-                        import('firebase/database').then(({ ref: dbRef, onValue: dbOnValue }) => {
-                          const tRef = dbRef(db, `customers/${c.id}/transactions`);
-                          if (transListenerRef.current) transListenerRef.current();
-                          transListenerRef.current = dbOnValue(tRef, (snap) => {
-                            const d: Record<string, Omit<Transaction, 'id'>> | null = snap.val();
-                            setCustomerTransactions(
-                              d ? Object.entries(d).map(([id, v]) => ({ id, ...v } as Transaction)) : [],
-                            );
-                          });
+                        if (transListenerRef.current) transListenerRef.current();
+                        transListenerRef.current = onValueWithCache(CACHE_KEYS.CUSTOMERS, (snap) => {
+                          const all = snap.val() as Record<string, { transactions?: Record<string, Omit<Transaction, 'id'>> }> | null;
+                          const d = all?.[c.id]?.transactions ?? null;
+                          setCustomerTransactions(
+                            d ? Object.entries(d).map(([id, v]) => ({ id, ...v } as Transaction)) : [],
+                          );
                         });
                       }}
                       className="flex-1 bg-blue-600 text-white text-xs font-semibold py-2 rounded-lg text-center"

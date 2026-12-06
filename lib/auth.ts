@@ -1,12 +1,12 @@
+import { isSupabaseConfigured, supabase } from "./supabase";
+
 /**
- * Device-side admin session for the shop dashboard.
+ * Admin session for the shop dashboard.
  *
- * The shop runs on a single admin account, so the credentials live in the app
- * and the session is kept on the device: a device that has never signed in is
- * sent to /login, and every later visit signs itself back in from storage.
- *
- * The session record only holds a fingerprint of the credentials (never the
- * password itself), so changing the credentials invalidates old sessions.
+ * Credentials are stored in Supabase `public.admin_users` (default:
+ * `admin@kherwalbazaar.com` / `54557735`) and verified via the
+ * `verify_admin_login` RPC, with an offline fallback to the default admin
+ * credentials when the database is unreachable or not yet migrated.
  */
 
 const SESSION_KEY = "udhar_admin_session_v1";
@@ -24,6 +24,8 @@ export const ADMIN_PASSWORD =
 
 export type AdminSession = {
   email: string;
+  role?: string;
+  source?: "supabase" | "local";
   token: string;
   loginAt: number;
   expiresAt: number | null;
@@ -48,7 +50,10 @@ function hash(value: string): string {
   return `${h1.toString(36)}${h2.toString(36)}`;
 }
 
-function sessionToken(): string {
+function sessionToken(email = ADMIN_EMAIL, source: "supabase" | "local" = "local"): string {
+  if (source === "supabase") {
+    return hash(`udhar-admin-db::${email.trim().toLowerCase()}::v1`);
+  }
   return hash(`udhar-admin::${ADMIN_EMAIL}::${ADMIN_PASSWORD}::v1`);
 }
 
@@ -105,7 +110,11 @@ function parseSession(raw: string | null): AdminSession | null {
   try {
     const parsed = JSON.parse(raw) as AdminSession;
     if (!parsed || typeof parsed !== "object") return null;
-    if (parsed.token !== sessionToken()) return null;
+    const expectedToken = sessionToken(
+      parsed.email || ADMIN_EMAIL,
+      parsed.source === "supabase" ? "supabase" : "local"
+    );
+    if (parsed.token !== expectedToken) return null;
     if (parsed.expiresAt !== null && parsed.expiresAt <= Date.now()) return null;
     return parsed;
   } catch {
@@ -121,7 +130,6 @@ export function readSession(): AdminSession | null {
   const current = parseSession(readKey(sessionStore(), SESSION_KEY));
   if (current) return current;
 
-  // Nothing valid is left, so drop whatever stale record is still stored.
   clearSession();
   return null;
 }
@@ -144,24 +152,21 @@ function identifierMatches(value: string): boolean {
   return identifier === email || identifier === localPart;
 }
 
-export function signIn(
-  identifier: string,
-  password: string,
-  remember: boolean
-): SignInResult {
-  const validPassword = password.trim() === ADMIN_PASSWORD;
-
-  if (!identifierMatches(identifier) || !validPassword) {
-    return {
-      ok: false,
-      error: "Wrong username or password. Please check and try again.",
-    };
-  }
-
+function persistSession(params: {
+  email: string;
+  role?: string;
+  source: "supabase" | "local";
+  identifier: string;
+  password: string;
+  remember: boolean;
+}) {
+  const { email, role = "admin", source, identifier, password, remember } = params;
   const loginAt = Date.now();
   const session: AdminSession = {
-    email: ADMIN_EMAIL,
-    token: sessionToken(),
+    email,
+    role,
+    source,
+    token: sessionToken(email, source),
     loginAt,
     expiresAt: remember ? loginAt + SESSION_DAYS * 24 * 60 * 60 * 1000 : null,
     remember,
@@ -183,7 +188,129 @@ export function signIn(
   } else {
     removeKey(localStore(), REMEMBER_KEY);
   }
+}
 
+export function signIn(
+  identifier: string,
+  password: string,
+  remember: boolean
+): SignInResult {
+  const validPassword = password.trim() === ADMIN_PASSWORD;
+
+  if (!identifierMatches(identifier) || !validPassword) {
+    return {
+      ok: false,
+      error: "Wrong username or password. Please check and try again.",
+    };
+  }
+
+  persistSession({
+    email: ADMIN_EMAIL,
+    role: "admin",
+    source: "local",
+    identifier,
+    password,
+    remember,
+  });
+
+  return { ok: true };
+}
+
+/** Verifies admin login against Supabase `public.admin_users`, with local fallback if offline. */
+export async function signInWithDatabase(
+  identifier: string,
+  password: string,
+  remember: boolean
+): Promise<SignInResult> {
+  const cleanIdentifier = identifier.trim();
+  const cleanPassword = password.trim();
+  if (!cleanIdentifier || !cleanPassword) {
+    return {
+      ok: false,
+      error: "Please enter both username/email and password.",
+    };
+  }
+
+  if (supabase && isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase.rpc("verify_admin_login", {
+        p_identifier: cleanIdentifier,
+        p_password: cleanPassword,
+      });
+
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const row = data[0] as {
+          ok?: boolean;
+          email?: string;
+          role?: string;
+        };
+        if (row.ok && row.email) {
+          persistSession({
+            email: String(row.email).toLowerCase(),
+            role: row.role ? String(row.role) : "admin",
+            source: "supabase",
+            identifier: cleanIdentifier,
+            password: cleanPassword,
+            remember,
+          });
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          error: "Wrong username or password. Please check and try again.",
+        };
+      }
+      if (!error && Array.isArray(data) && data.length === 0) {
+        return {
+          ok: false,
+          error: "Wrong username or password. Please check and try again.",
+        };
+      }
+    } catch {
+      // Fall back to default local credentials when offline or before RPC is deployed
+    }
+  }
+
+  return signIn(cleanIdentifier, cleanPassword, remember);
+}
+
+/** Updates the admin password in Supabase `public.admin_users`. */
+export async function changeAdminPasswordInDatabase(params: {
+  email: string;
+  currentPassword: string;
+  newPassword: string;
+}): Promise<SignInResult> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { ok: false, error: "Supabase is not configured." };
+  }
+  const { data, error } = await supabase.rpc("change_admin_password", {
+    p_email: params.email.trim(),
+    p_current_password: params.currentPassword.trim(),
+    p_new_password: params.newPassword.trim(),
+  });
+  if (error) {
+    return {
+      ok: false,
+      error: error.message || "Could not update password in database.",
+    };
+  }
+  if (data !== true) {
+    return {
+      ok: false,
+      error: "Current password is incorrect or new password is under 6 characters.",
+    };
+  }
+  const remembered = readRememberedCredentials();
+  if (remembered) {
+    writeKey(
+      localStore(),
+      REMEMBER_KEY,
+      JSON.stringify({
+        identifier: remembered.identifier,
+        password: params.newPassword.trim(),
+      })
+    );
+  }
   return { ok: true };
 }
 

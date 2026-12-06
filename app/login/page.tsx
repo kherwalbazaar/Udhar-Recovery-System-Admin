@@ -25,7 +25,7 @@ import {
   readRememberedCredentials,
   readSession,
   safeNextPath,
-  signIn,
+  signInWithDatabase,
 } from "@/lib/auth";
 
 const features = [
@@ -116,14 +116,14 @@ export default function LoginPage() {
     setReady(true);
   }, [router]);
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
 
     setError(null);
     setBusy(true);
 
-    const result = signIn(identifier, password, remember);
+    const result = await signInWithDatabase(identifier, password, remember);
     if (!result.ok) {
       setError(result.error);
       setBusy(false);

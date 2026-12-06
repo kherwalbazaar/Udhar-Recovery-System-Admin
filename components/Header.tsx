@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Crown, Bell, ChevronDown, RefreshCw, LogOut } from "lucide-react";
 import { triggerBackgroundRefresh } from "@/lib/cache";
-import { ADMIN_EMAIL, signOut } from "@/lib/auth";
+import { ADMIN_EMAIL, readSession, signOut } from "@/lib/auth";
 import { createDefaultSettings, subscribeSettings } from "@/lib/settings";
 import LiveAmountCard from "./LiveAmountCard";
 import HeaderNavigation from "./HeaderNavigation";
@@ -12,12 +12,18 @@ import HeaderNavigation from "./HeaderNavigation";
 export default function Header({ active = "Dashboard" }: { active?: string }) {
   const [isSpinning, setIsSpinning] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [adminEmail, setAdminEmail] = useState(ADMIN_EMAIL);
   const [shopBrand, setShopBrand] = useState(() => {
     const defaults = createDefaultSettings();
     return { name: defaults.shop.shopName, tagline: defaults.shop.tagline };
   });
   const accountRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
+
+  useEffect(() => {
+    const session = readSession();
+    if (session?.email) setAdminEmail(session.email);
+  }, []);
 
   useEffect(() => {
     return subscribeSettings((next) => {
@@ -137,7 +143,7 @@ export default function Header({ active = "Dashboard" }: { active?: string }) {
                   Signed in as
                 </p>
                 <p className="truncate px-2 pb-2 text-xs font-semibold text-slate-700">
-                  {ADMIN_EMAIL}
+                  {adminEmail}
                 </p>
                 <button
                   type="button"

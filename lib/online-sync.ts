@@ -1,8 +1,15 @@
-import { get as firebaseGet, ref, set, update, remove } from "firebase/database";
-import { db } from "@/lib/firebase";
 import { supabase, describeSupabaseError } from "@/lib/supabase";
+import {
+  deleteShopSalesByIds,
+  fetchCustomersRawMap,
+  fetchProductsRawMap,
+  hasShopCompletedBillMarker,
+  insertShopCashbookEntries,
+  insertShopSales,
+  markShopCompletedBill,
+} from "@/lib/supabase-db";
 import { createCustomer } from "@/lib/store";
-import { buildKhata, type KhataCustomer, type RawMap } from "@/lib/khata";
+import { buildKhata, type KhataCustomer } from "@/lib/khata";
 import { triggerActionRefresh } from "@/lib/cache";
 import {
   DEFAULT_PAYMENT_CHARGE_SETTINGS,
@@ -108,22 +115,6 @@ export function sanitizeFirebaseKey(raw: string): string {
     .slice(0, 120);
 }
 
-function stripUndefined<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefined(item)) as T;
-  }
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v !== undefined) {
-        out[k] = stripUndefined(v);
-      }
-    }
-    return out as T;
-  }
-  return value;
-}
-
 function normalizePhone10(raw: string): string {
   const digits = String(raw || "").replace(/\D/g, "");
   return digits.length >= 10 ? digits.slice(-10) : digits;
@@ -151,7 +142,7 @@ function newerIso(a?: string, b?: string): number {
 }
 
 // ============================================================================
-// 1. Commerce Sync & Merge (Local Store <-> Firebase RTDB <-> Supabase <-> Cashbook/Sales)
+// 1. Commerce Sync & Merge (Local Store <-> Supabase <-> Shop Cashbook/Sales)
 // ============================================================================
 
 function mapSupabaseOrderRow(row: Record<string, unknown>): OnlineOrderRecord {
@@ -244,15 +235,17 @@ export async function mergeOnlineSalesAndCashbookToUdhar(
   transactions: PaymentTransactionRecord[],
   refunds: RefundRecord[]
 ): Promise<void> {
-  const updates: Record<string, unknown> = {};
+  const cashbookRows: Parameters<typeof insertShopCashbookEntries>[0] = [];
+  const saleRows: Parameters<typeof insertShopSales>[0] = [];
+  const deleteSaleIds: string[] = [];
 
-  // 1. Merge paid online transactions into Udhar Cash Book (idempotent keys)
   for (const tx of transactions) {
     if (tx.status !== "PAID" || tx.amountRupees <= 0) continue;
     const key = `online_${sanitizeFirebaseKey(tx.id)}`;
     const isCash = tx.paymentMethod.toLowerCase().includes("cash");
     const ts = new Date(tx.createdAt).getTime();
-    updates[`cashbook/${key}`] = {
+    cashbookRows.push({
+      id: key,
       amount: tx.amountRupees,
       category: "Online Sales",
       mode: isCash ? "cash" : "online",
@@ -262,15 +255,15 @@ export async function mergeOnlineSalesAndCashbookToUdhar(
       createdAt: Number.isFinite(ts) ? ts : Date.now(),
       source: "online",
       orderId: tx.orderId,
-    };
+    });
   }
 
-  // 2. Merge processed refunds into Udhar Cash Book as cash-out
   for (const r of refunds) {
     if (r.refundAmount <= 0) continue;
     const key = `online_ref_${sanitizeFirebaseKey(r.id)}`;
     const ts = new Date(r.refundedAt).getTime();
-    updates[`cashbook/${key}`] = {
+    cashbookRows.push({
+      id: key,
       amount: r.refundAmount,
       category: "Online Refund",
       mode: "online",
@@ -280,14 +273,13 @@ export async function mergeOnlineSalesAndCashbookToUdhar(
       createdAt: Number.isFinite(ts) ? ts : Date.now(),
       source: "online",
       orderId: r.orderId,
-    };
+    });
   }
 
-  // 3. Merge confirmed/active online orders into Udhar Sales (for Dashboard & Reports)
   for (const o of orders) {
     const key = `online_${sanitizeFirebaseKey(o.orderId)}`;
     if (o.orderStatus === "CANCELLED" || o.orderStatus === "PENDING_PAYMENT") {
-      updates[`sales/${key}`] = null;
+      deleteSaleIds.push(key);
       continue;
     }
     const ts = new Date(o.createdAt).getTime();
@@ -295,7 +287,8 @@ export async function mergeOnlineSalesAndCashbookToUdhar(
       o.items && o.items.length > 0
         ? o.items.map((i) => `${i.name} x${i.qty}`).join(", ")
         : `Online Order ${o.orderId}`;
-    updates[`sales/${key}`] = {
+    saleRows.push({
+      id: key,
       productName: summaryName,
       mrp: o.subtotal || o.finalTotal,
       salePrice: o.finalTotal,
@@ -309,12 +302,23 @@ export async function mergeOnlineSalesAndCashbookToUdhar(
       saleType: "cash",
       source: "online",
       orderId: o.orderId,
-    };
+    });
   }
 
-  if (Object.keys(updates).length > 0) {
-    await update(ref(db), updates);
-    if (typeof window !== "undefined") triggerActionRefresh();
+  try {
+    await Promise.all([
+      cashbookRows.length > 0 ? insertShopCashbookEntries(cashbookRows) : Promise.resolve(),
+      saleRows.length > 0 ? insertShopSales(saleRows) : Promise.resolve(),
+      deleteSaleIds.length > 0 ? deleteShopSalesByIds(deleteSaleIds) : Promise.resolve(),
+    ]);
+    if (
+      (cashbookRows.length > 0 || saleRows.length > 0 || deleteSaleIds.length > 0) &&
+      typeof window !== "undefined"
+    ) {
+      triggerActionRefresh();
+    }
+  } catch {
+    // Non-blocking if shop_* tables have not been migrated yet
   }
 }
 
@@ -324,12 +328,12 @@ export async function recordOnlineAmountToSupabase(
 ): Promise<void> {
   if (!supabase || amount <= 0) return;
   try {
-    const safeKey = sanitizeFirebaseKey(txKey);
-    const snap = await firebaseGet(ref(db, `online/syncedAmountKeys/${safeKey}`));
-    if (snap.exists()) return;
+    const markerId = `online_amt_${sanitizeFirebaseKey(txKey)}`;
+    const alreadySynced = await hasShopCompletedBillMarker(markerId);
+    if (alreadySynced) return;
     const { error } = await supabase.from("amount_value").insert({ amount });
     if (!error) {
-      await set(ref(db, `online/syncedAmountKeys/${safeKey}`), Date.now());
+      await markShopCompletedBill(markerId, null).catch(() => {});
     }
   } catch {
     // Non-blocking fallback
@@ -349,7 +353,6 @@ export async function syncOnlineCommerce(localPayload: {
   settings: PaymentAndChargeSettings;
   status: SyncStatusSummary;
 }> {
-  let firebaseConnected = false;
   let supabaseConnected = false;
   let supabaseNote: string | undefined;
 
@@ -362,50 +365,6 @@ export async function syncOnlineCommerce(localPayload: {
   for (const t of localPayload.transactions) txMap.set(t.id, t);
   for (const r of localPayload.refunds) refundMap.set(r.id, r);
 
-  // Pull from Firebase RTDB (online/*)
-  try {
-    const onlineSnap = await firebaseGet(ref(db, "online"));
-    firebaseConnected = true;
-    const val = (onlineSnap.val() || {}) as Record<string, unknown>;
-
-    const fbOrders = (val.orders as Record<string, OnlineOrderRecord>) || {};
-    for (const o of Object.values(fbOrders)) {
-      if (!o?.orderId) continue;
-      const existing = orderMap.get(o.orderId);
-      if (!existing || newerIso(o.updatedAt, existing.updatedAt) > 0) {
-        orderMap.set(o.orderId, o);
-      }
-    }
-
-    const fbTx = (val.transactions as Record<string, PaymentTransactionRecord>) || {};
-    for (const t of Object.values(fbTx)) {
-      if (t?.id && !txMap.has(t.id)) txMap.set(t.id, t);
-    }
-
-    const fbRef = (val.refunds as Record<string, RefundRecord>) || {};
-    for (const r of Object.values(fbRef)) {
-      if (r?.id && !refundMap.has(r.id)) refundMap.set(r.id, r);
-    }
-
-    const fbSettings = val.settings as PaymentAndChargeSettings | undefined;
-    if (
-      fbSettings &&
-      newerIso(fbSettings.updatedAt, mergedSettings.updatedAt) > 0
-    ) {
-      mergedSettings = {
-        ...DEFAULT_PAYMENT_CHARGE_SETTINGS,
-        ...fbSettings,
-        refundPolicy: {
-          ...DEFAULT_PAYMENT_CHARGE_SETTINGS.refundPolicy,
-          ...(fbSettings.refundPolicy || {}),
-        },
-      };
-    }
-  } catch {
-    firebaseConnected = false;
-  }
-
-  // Pull from Supabase (orders, payment_transactions, refund_records, payment_charge_settings)
   if (supabase) {
     try {
       const [ordersRes, txRes, refRes, setRes] = await Promise.all([
@@ -540,27 +499,8 @@ export async function syncOnlineCommerce(localPayload: {
     (a, b) => newerIso(b.refundedAt, a.refundedAt)
   );
 
-  // Push merged state back to Firebase RTDB + Udhar Cashbook/Sales
-  try {
-    const fbUpdates: Record<string, unknown> = {};
-    for (const o of orders) {
-      fbUpdates[`online/orders/${sanitizeFirebaseKey(o.orderId)}`] = stripUndefined(o);
-    }
-    for (const t of transactions) {
-      fbUpdates[`online/transactions/${sanitizeFirebaseKey(t.id)}`] = stripUndefined(t);
-    }
-    for (const r of refunds) {
-      fbUpdates[`online/refunds/${sanitizeFirebaseKey(r.id)}`] = stripUndefined(r);
-    }
-    fbUpdates["online/settings"] = stripUndefined(mergedSettings);
-    await update(ref(db), fbUpdates);
-    firebaseConnected = true;
-    await mergeOnlineSalesAndCashbookToUdhar(orders, transactions, refunds);
-  } catch {
-    firebaseConnected = false;
-  }
+  await mergeOnlineSalesAndCashbookToUdhar(orders, transactions, refunds);
 
-  // Upsert merged orders/tx/refunds/settings to Supabase if connected
   if (supabase && supabaseConnected) {
     try {
       if (orders.length > 0) {
@@ -639,7 +579,7 @@ export async function syncOnlineCommerce(localPayload: {
     refunds,
     settings: mergedSettings,
     status: {
-      firebaseConnected,
+      firebaseConnected: supabaseConnected,
       supabaseConnected,
       supabaseNote,
       localStoreConnected: localPayload.connected,
@@ -649,7 +589,7 @@ export async function syncOnlineCommerce(localPayload: {
 }
 
 // ============================================================================
-// 2. Online Products <-> Firebase online/products + Shop Inventory + Supabase
+// 2. Online Products <-> Supabase online_products + Shop Inventory (shop_products)
 // ============================================================================
 
 export async function syncOnlineProductsWithShop(
@@ -663,25 +603,12 @@ export async function syncOnlineProductsWithShop(
     if (p.slug) bySlug.set(p.slug, p);
   }
 
-  // Pull Firebase online/products & shop products
   const shopInventory: ShopInventoryItem[] = [];
   const shopByKey = new Map<string, ShopInventoryItem>();
 
   try {
-    const [onlineProdSnap, shopProdSnap] = await Promise.all([
-      firebaseGet(ref(db, "online/products")),
-      firebaseGet(ref(db, "products")),
-    ]);
-
-    const fbOnline = (onlineProdSnap.val() || {}) as Record<string, OnlineProduct>;
-    for (const p of Object.values(fbOnline)) {
-      if (p?.slug && !bySlug.has(p.slug)) {
-        bySlug.set(p.slug, p);
-      }
-    }
-
-    const fbShop = (shopProdSnap.val() || {}) as Record<string, Record<string, unknown>>;
-    for (const raw of Object.values(fbShop)) {
+    const shopRaw = await fetchProductsRawMap();
+    for (const raw of Object.values(shopRaw ?? {})) {
       const name = String(raw.name || "").trim();
       if (!name) continue;
       const item: ShopInventoryItem = {
@@ -700,7 +627,6 @@ export async function syncOnlineProductsWithShop(
     // Non-blocking
   }
 
-  // Pull Supabase online_products if table exists
   if (supabase) {
     try {
       const { data, error } = await supabase.from("online_products").select("*");
@@ -724,27 +650,11 @@ export async function syncOnlineProductsWithShop(
         }
       }
     } catch {
-      // Table may not exist yet
+      // Non-blocking
     }
   }
 
   const mergedList = Array.from(bySlug.values());
-
-  // Sync merged online products to Firebase online/products and Supabase online_products
-  try {
-    const updates: Record<string, unknown> = {};
-    for (const p of mergedList) {
-      updates[`online/products/${sanitizeFirebaseKey(p.slug)}`] = stripUndefined({
-        ...p,
-        updatedAt: Date.now(),
-      });
-    }
-    if (Object.keys(updates).length > 0) {
-      await update(ref(db), updates);
-    }
-  } catch {
-    // Non-blocking
-  }
 
   if (supabase && mergedList.length > 0) {
     try {
@@ -762,7 +672,7 @@ export async function syncOnlineProductsWithShop(
         { onConflict: "slug" }
       );
     } catch {
-      // Table may not exist yet
+      // Non-blocking
     }
   }
 
@@ -792,56 +702,37 @@ export async function syncOnlineProductsWithShop(
 export async function saveOnlineProductToFirebaseAndSupabase(
   product: OnlineProduct
 ): Promise<void> {
-  const key = sanitizeFirebaseKey(product.slug);
-  try {
-    await set(
-      ref(db, `online/products/${key}`),
-      stripUndefined({ ...product, updatedAt: Date.now() })
-    );
-  } catch {
-    // Non-blocking
-  }
-  if (supabase) {
-    try {
-      await supabase.from("online_products").upsert(
-        {
-          slug: product.slug,
-          name: product.name,
-          price: product.price || 0,
-          selling_price: product.sellingPrice || product.price || 0,
-          category: product.category || null,
-          image: product.image || "",
-          quantity: product.quantity ?? 0,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "slug" }
-      );
-    } catch {
-      // Non-blocking
-    }
+  if (!supabase) return;
+  const { error } = await supabase.from("online_products").upsert(
+    {
+      slug: product.slug,
+      name: product.name,
+      price: product.price || 0,
+      selling_price: product.sellingPrice || product.price || 0,
+      category: product.category || null,
+      image: product.image || "",
+      quantity: product.quantity ?? 0,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "slug" }
+  );
+  if (error) {
+    throw new Error(describeSupabaseError(error, "Failed to save online product"));
   }
 }
 
 export async function deleteOnlineProductFromFirebaseAndSupabase(
   slug: string
 ): Promise<void> {
-  const key = sanitizeFirebaseKey(slug);
-  try {
-    await remove(ref(db, `online/products/${key}`));
-  } catch {
-    // Non-blocking
-  }
-  if (supabase) {
-    try {
-      await supabase.from("online_products").delete().eq("slug", slug);
-    } catch {
-      // Non-blocking
-    }
+  if (!supabase) return;
+  const { error } = await supabase.from("online_products").delete().eq("slug", slug);
+  if (error) {
+    throw new Error(describeSupabaseError(error, "Failed to delete online product"));
   }
 }
 
 // ============================================================================
-// 3. Gallery Sync & Merge (Local JSON <-> Firebase online/gallery <-> Supabase)
+// 3. Gallery Sync & Merge (Local JSON <-> Supabase online_gallery)
 // ============================================================================
 
 export async function syncOnlineGallery(
@@ -851,19 +742,6 @@ export async function syncOnlineGallery(
   for (const img of localImages) {
     const clean = img.url.trim();
     if (clean) byUrl.set(clean.toLowerCase(), { ...img, url: clean });
-  }
-
-  try {
-    const snap = await firebaseGet(ref(db, "online/gallery"));
-    const fbGallery = (snap.val() || {}) as Record<string, OnlineGalleryImage>;
-    for (const img of Object.values(fbGallery)) {
-      const clean = img?.url?.trim();
-      if (clean && !byUrl.has(clean.toLowerCase())) {
-        byUrl.set(clean.toLowerCase(), { ...img, url: clean });
-      }
-    }
-  } catch {
-    // Non-blocking
   }
 
   if (supabase) {
@@ -891,19 +769,6 @@ export async function syncOnlineGallery(
     (a, b) => newerIso(b.createdAt, a.createdAt)
   );
 
-  // Sync back to Firebase + Supabase
-  try {
-    const updates: Record<string, unknown> = {};
-    for (const img of merged) {
-      updates[`online/gallery/${sanitizeFirebaseKey(img.id)}`] = stripUndefined(img);
-    }
-    if (Object.keys(updates).length > 0) {
-      await update(ref(db), updates);
-    }
-  } catch {
-    // Non-blocking
-  }
-
   if (supabase && merged.length > 0) {
     try {
       await supabase.from("online_gallery").upsert(
@@ -926,50 +791,33 @@ export async function syncOnlineGallery(
 export async function saveOnlineGalleryToFirebaseAndSupabase(
   img: OnlineGalleryImage
 ): Promise<void> {
-  try {
-    await set(
-      ref(db, `online/gallery/${sanitizeFirebaseKey(img.id)}`),
-      stripUndefined(img)
-    );
-  } catch {
-    // Non-blocking
-  }
-  if (supabase) {
-    try {
-      await supabase.from("online_gallery").upsert(
-        {
-          id: img.id,
-          url: img.url,
-          label: img.label || null,
-          created_at: img.createdAt,
-        },
-        { onConflict: "url" }
-      );
-    } catch {
-      // Non-blocking
-    }
+  if (!supabase) return;
+  const { error } = await supabase.from("online_gallery").upsert(
+    {
+      id: img.id,
+      url: img.url,
+      label: img.label || null,
+      created_at: img.createdAt,
+    },
+    { onConflict: "url" }
+  );
+  if (error) {
+    throw new Error(describeSupabaseError(error, "Failed to save gallery image"));
   }
 }
 
 export async function deleteOnlineGalleryFromFirebaseAndSupabase(
   id: string
 ): Promise<void> {
-  try {
-    await remove(ref(db, `online/gallery/${sanitizeFirebaseKey(id)}`));
-  } catch {
-    // Non-blocking
-  }
-  if (supabase) {
-    try {
-      await supabase.from("online_gallery").delete().eq("id", id);
-    } catch {
-      // Non-blocking
-    }
+  if (!supabase) return;
+  const { error } = await supabase.from("online_gallery").delete().eq("id", id);
+  if (error) {
+    throw new Error(describeSupabaseError(error, "Failed to delete gallery image"));
   }
 }
 
 // ============================================================================
-// 4. Online Customers <-> Udhar Khata Customers (Firebase customers + Supabase)
+// 4. Online Customers <-> Udhar Khata Customers (Supabase shop_customers + online_customers)
 // ============================================================================
 
 export async function mergeOnlineCustomersWithKhata(
@@ -979,8 +827,7 @@ export async function mergeOnlineCustomersWithKhata(
 ): Promise<MergedOnlineCustomer[]> {
   let khataList: KhataCustomer[] = [];
   try {
-    const custSnap = await firebaseGet(ref(db, "customers"));
-    const rawCustomers = (custSnap.val() as RawMap) ?? null;
+    const rawCustomers = await fetchCustomersRawMap();
     khataList = buildKhata(rawCustomers).customers;
   } catch {
     khataList = [];
@@ -1009,7 +856,7 @@ export async function mergeOnlineCustomersWithKhata(
 
   const mergeProfileRecord = (
     p: OnlineCustomerProfileRecord,
-    options: { preferIncoming?: boolean; fromSupabase?: boolean } = {}
+    mergeOpts: { preferIncoming?: boolean; fromSupabase?: boolean } = {}
   ) => {
     const phone = String(p.phone || "").trim();
     const phone10 = normalizePhone10(phone);
@@ -1022,7 +869,7 @@ export async function mergeOnlineCustomersWithKhata(
       normalizeName(p.name || "customer");
     if (!key) return;
 
-    if (options.fromSupabase) {
+    if (mergeOpts.fromSupabase) {
       supabaseSourceKeys.add(key);
       if (p.key) supabaseSourceKeys.add(p.key);
     }
@@ -1078,16 +925,16 @@ export async function mergeOnlineCustomersWithKhata(
       }
       if (p.uid && !existing.uid) existing.uid = p.uid;
       const incomingIsNewer =
-        options.preferIncoming || newerIso(p.updatedAt, existing.updatedAt) >= 0;
+        mergeOpts.preferIncoming || newerIso(p.updatedAt, existing.updatedAt) >= 0;
       if (p.name && (existing.name === "Customer" || incomingIsNewer)) {
         existing.name = p.name;
       }
       if (phone10 || phone) {
-        if (!existing.phone || options.preferIncoming) {
+        if (!existing.phone || mergeOpts.preferIncoming) {
           existing.phone = phone10 || phone;
         }
       }
-      if (email && (!existing.email || options.preferIncoming)) {
+      if (email && (!existing.email || mergeOpts.preferIncoming)) {
         existing.email = email;
       }
       if (p.photoUrl) existing.photoUrl = p.photoUrl;
@@ -1095,7 +942,7 @@ export async function mergeOnlineCustomersWithKhata(
       if (p.address && (!existing.address || incomingIsNewer)) {
         existing.address = p.address;
       }
-      if (p.structuredAddress && (!existing.structuredAddress || options.preferIncoming)) {
+      if (p.structuredAddress && (!existing.structuredAddress || mergeOpts.preferIncoming)) {
         existing.structuredAddress = p.structuredAddress;
       }
       if (Array.isArray(p.savedAddresses) && p.savedAddresses.length > 0) {
@@ -1114,7 +961,7 @@ export async function mergeOnlineCustomersWithKhata(
       if (typeof p.walletBalance === "number") {
         existing.walletBalance = p.walletBalance;
       }
-      if (typeof p.blocked === "boolean" && (options.preferIncoming || p.blocked)) {
+      if (typeof p.blocked === "boolean" && (mergeOpts.preferIncoming || p.blocked)) {
         existing.blocked = p.blocked;
         existing.blockedAt = p.blocked ? p.blockedAt : undefined;
       }
@@ -1132,43 +979,10 @@ export async function mergeOnlineCustomersWithKhata(
     }
   };
 
-  // 1. Seed with registered profiles from Kherwal Bazaar commerce-store.json
   for (const p of registeredProfiles) {
     mergeProfileRecord(p);
   }
 
-  // 2. Pull existing online customer profiles from shared Firebase RTDB (online/customers)
-  try {
-    const existingSnap = await firebaseGet(ref(db, "online/customers"));
-    const fbOnlineCusts = (existingSnap.val() || {}) as Record<string, MergedOnlineCustomer>;
-    for (const c of Object.values(fbOnlineCusts)) {
-      if (!c?.key) continue;
-      if (!c.name && !c.phone && !c.email && !c.uid) continue;
-      mergeProfileRecord({
-        key: c.key,
-        uid: c.uid,
-        name: c.name,
-        phone: c.phone,
-        email: c.email,
-        photoUrl: c.photoUrl,
-        authProvider: c.authProvider,
-        address: c.address,
-        savedAddresses: c.savedAddresses,
-        garmentSizes: c.garmentSizes,
-        refundPreference: c.refundPreference,
-        notificationPrefs: c.notificationPrefs,
-        walletBalance: c.walletBalance,
-        blocked: c.blocked,
-        blockedAt: c.blockedAt,
-        createdAt: c.createdAt,
-        updatedAt: c.updatedAt || c.lastOrderAt,
-      });
-    }
-  } catch {
-    // Non-blocking
-  }
-
-  // 4. Pull profiles from shared Supabase online_customers table
   if (supabase) {
     try {
       const { data, error } = await supabase.from("online_customers").select("*");
@@ -1238,7 +1052,6 @@ export async function mergeOnlineCustomersWithKhata(
     }
   }
 
-  // 5. Merge order history into customers
   for (const o of orders) {
     const phone = (o.customer.phone || "").trim();
     const phone10 = normalizePhone10(phone);
@@ -1286,19 +1099,6 @@ export async function mergeOnlineCustomersWithKhata(
   );
 
   if (options.writeBack !== false) {
-    // Sync summary to Firebase online/customers & Supabase online_customers
-    try {
-      const updates: Record<string, unknown> = {};
-      for (const c of merged) {
-        updates[`online/customers/${sanitizeFirebaseKey(c.key)}`] = stripUndefined(c);
-      }
-      if (Object.keys(updates).length > 0) {
-        await update(ref(db), updates);
-      }
-    } catch {
-      // Non-blocking
-    }
-
     const missingInSupabase = merged.filter((c) => !supabaseSourceKeys.has(c.key));
     if (supabase && missingInSupabase.length > 0) {
       try {
@@ -1355,15 +1155,6 @@ export async function syncOnlineCustomerToKhata(
     address: customer.address || "",
   });
 
-  try {
-    await update(ref(db, `online/customers/${sanitizeFirebaseKey(customer.key)}`), {
-      khataCustomerId: created.id,
-      khataBalance: 0,
-    });
-  } catch {
-    // Non-blocking
-  }
-
   if (supabase) {
     try {
       await supabase.from("online_customers").upsert(
@@ -1393,29 +1184,6 @@ export async function toggleOnlineCustomerBlock(
   blocked: boolean
 ): Promise<void> {
   const nowIso = new Date().toISOString();
-  const safeKey = sanitizeFirebaseKey(customer.key);
-
-  try {
-    await update(ref(db, `online/customers/${safeKey}`), {
-      blocked,
-      blockedAt: blocked ? nowIso : null,
-      updatedAt: nowIso,
-    });
-    if (blocked) {
-      await set(ref(db, `online/blockedCustomers/${safeKey}`), {
-        key: customer.key,
-        name: customer.name,
-        phone: customer.phone || "",
-        email: customer.email || null,
-        uid: customer.uid || null,
-        blockedAt: nowIso,
-      });
-    } else {
-      await remove(ref(db, `online/blockedCustomers/${safeKey}`));
-    }
-  } catch {
-    // Non-blocking
-  }
 
   if (supabase) {
     const nextPrefs = {
@@ -1450,7 +1218,6 @@ export async function toggleOnlineCustomerBlock(
       if (!error) {
         updatedSupabase = true;
       } else {
-        // Fallback when live Supabase table does not have a dedicated `blocked` column yet
         const fallbackRes = await supabase
           .from("online_customers")
           .update({
@@ -1506,17 +1273,6 @@ export async function deleteOnlineCustomer(
     )
   );
 
-  try {
-    await Promise.allSettled(
-      candidateKeys.flatMap((k) => [
-        remove(ref(db, `online/customers/${sanitizeFirebaseKey(k)}`)),
-        remove(ref(db, `online/blockedCustomers/${sanitizeFirebaseKey(k)}`)),
-      ])
-    );
-  } catch {
-    // Non-blocking
-  }
-
   if (supabase) {
     for (const k of candidateKeys) {
       const { error } = await supabase
@@ -1555,7 +1311,7 @@ export async function deleteOnlineCustomer(
 }
 
 // ============================================================================
-// 5. Online Categories <-> Firebase online/categories + Supabase online_categories
+// 5. Online Categories <-> Supabase online_categories
 // ============================================================================
 
 export async function syncOnlineCategories(
@@ -1564,18 +1320,6 @@ export async function syncOnlineCategories(
   const byId = new Map<string, OnlineCategory>();
   for (const c of ONLINE_CATEGORIES) {
     byId.set(c.id.toLowerCase(), c);
-  }
-
-  try {
-    const snap = await firebaseGet(ref(db, "online/categories"));
-    const fbCats = (snap.val() || {}) as Record<string, OnlineCategory>;
-    for (const c of Object.values(fbCats)) {
-      if (c?.id && c?.name) {
-        byId.set(c.id.toLowerCase(), c);
-      }
-    }
-  } catch {
-    // Non-blocking
   }
 
   if (supabase) {
@@ -1621,18 +1365,6 @@ export async function syncOnlineCategories(
 
   const merged = Array.from(byId.values());
 
-  try {
-    const updates: Record<string, unknown> = {};
-    for (const c of merged) {
-      updates[`online/categories/${sanitizeFirebaseKey(c.id)}`] = stripUndefined(c);
-    }
-    if (Object.keys(updates).length > 0) {
-      await update(ref(db), updates);
-    }
-  } catch {
-    // Non-blocking
-  }
-
   if (supabase && merged.length > 0) {
     try {
       await supabase.from("online_categories").upsert(
@@ -1657,36 +1389,28 @@ export async function syncOnlineCategories(
 export async function saveOnlineCategoryToDb(
   category: OnlineCategory
 ): Promise<void> {
-  const key = sanitizeFirebaseKey(category.id);
-  await set(ref(db, `online/categories/${key}`), stripUndefined(category));
-
-  if (supabase) {
-    try {
-      await supabase.from("online_categories").upsert(
-        {
-          id: category.id,
-          name: category.name,
-          subtitle: category.subtitle || "",
-          color: category.color || "bg-indigo-500",
-          image: category.image || "",
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "id" }
-      );
-    } catch {
-      // Non-blocking
-    }
+  if (!supabase) return;
+  const { error } = await supabase.from("online_categories").upsert(
+    {
+      id: category.id,
+      name: category.name,
+      subtitle: category.subtitle || "",
+      color: category.color || "bg-indigo-500",
+      image: category.image || "",
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "id" }
+  );
+  if (error) {
+    throw new Error(describeSupabaseError(error, "Failed to save online category"));
   }
 }
 
 export async function deleteOnlineCategoryFromDb(id: string): Promise<void> {
-  await remove(ref(db, `online/categories/${sanitizeFirebaseKey(id)}`));
-  if (supabase) {
-    try {
-      await supabase.from("online_categories").delete().eq("id", id);
-    } catch {
-      // Non-blocking
-    }
+  if (!supabase) return;
+  const { error } = await supabase.from("online_categories").delete().eq("id", id);
+  if (error) {
+    throw new Error(describeSupabaseError(error, "Failed to delete online category"));
   }
 }
 
@@ -1700,16 +1424,6 @@ export async function saveOnlineOrderMutationToDb(params: {
   refund?: RefundRecord | null;
 }): Promise<void> {
   const { order, transaction, refund } = params;
-  const updates: Record<string, unknown> = {};
-  updates[`online/orders/${sanitizeFirebaseKey(order.orderId)}`] = stripUndefined(order);
-  if (transaction) {
-    updates[`online/transactions/${sanitizeFirebaseKey(transaction.id)}`] =
-      stripUndefined(transaction);
-  }
-  if (refund) {
-    updates[`online/refunds/${sanitizeFirebaseKey(refund.id)}`] = stripUndefined(refund);
-  }
-  await update(ref(db), updates);
 
   await mergeOnlineSalesAndCashbookToUdhar(
     [order],
@@ -1718,47 +1432,43 @@ export async function saveOnlineOrderMutationToDb(params: {
   );
 
   if (supabase) {
-    try {
-      await supabase
-        .from("orders")
-        .upsert(toSupabaseOrderRow(order), { onConflict: "order_id" });
-      if (transaction) {
-        await supabase.from("payment_transactions").upsert(
-          {
-            id: transaction.id,
-            order_id: transaction.orderId,
-            transaction_type: transaction.transactionType,
-            payment_method: transaction.paymentMethod,
-            gateway_transaction_id: transaction.gatewayTransactionId,
-            amount_paise:
-              transaction.amountPaise || Math.round(transaction.amountRupees * 100),
-            currency: transaction.currency || "INR",
-            status: transaction.status,
-            verified_by: transaction.verifiedBy,
-            created_at: transaction.createdAt,
-          },
-          { onConflict: "id" }
-        );
-      }
-      if (refund) {
-        await supabase.from("refund_records").upsert(
-          {
-            id: refund.id,
-            order_id: refund.orderId,
-            original_transaction_id: refund.originalTransactionId || null,
-            refund_amount_paise:
-              refund.refundAmountPaise || Math.round(refund.refundAmount * 100),
-            cancellation_fee_paise: Math.round((refund.cancellationFee || 0) * 100),
-            refund_transaction_id: refund.refundTransactionId,
-            status: refund.status,
-            reason: refund.reason,
-            refunded_at: refund.refundedAt,
-          },
-          { onConflict: "id" }
-        );
-      }
-    } catch {
-      // Non-blocking
+    await supabase
+      .from("orders")
+      .upsert(toSupabaseOrderRow(order), { onConflict: "order_id" });
+    if (transaction) {
+      await supabase.from("payment_transactions").upsert(
+        {
+          id: transaction.id,
+          order_id: transaction.orderId,
+          transaction_type: transaction.transactionType,
+          payment_method: transaction.paymentMethod,
+          gateway_transaction_id: transaction.gatewayTransactionId,
+          amount_paise:
+            transaction.amountPaise || Math.round(transaction.amountRupees * 100),
+          currency: transaction.currency || "INR",
+          status: transaction.status,
+          verified_by: transaction.verifiedBy,
+          created_at: transaction.createdAt,
+        },
+        { onConflict: "id" }
+      );
+    }
+    if (refund) {
+      await supabase.from("refund_records").upsert(
+        {
+          id: refund.id,
+          order_id: refund.orderId,
+          original_transaction_id: refund.originalTransactionId || null,
+          refund_amount_paise:
+            refund.refundAmountPaise || Math.round(refund.refundAmount * 100),
+          cancellation_fee_paise: Math.round((refund.cancellationFee || 0) * 100),
+          refund_transaction_id: refund.refundTransactionId,
+          status: refund.status,
+          reason: refund.reason,
+          refunded_at: refund.refundedAt,
+        },
+        { onConflict: "id" }
+      );
     }
   }
 }
@@ -1767,37 +1477,34 @@ export async function saveOnlineSettingsToDb(
   settings: PaymentAndChargeSettings
 ): Promise<void> {
   const next = { ...settings, updatedAt: new Date().toISOString() };
-  await set(ref(db, "online/settings"), stripUndefined(next));
-  if (supabase) {
-    try {
-      await supabase.from("payment_charge_settings").upsert(
-        {
-          id: "default",
-          delivery_enabled: next.deliveryEnabled,
-          standard_delivery_fee_paise: Math.round(next.standardDeliveryFee * 100),
-          free_delivery_threshold_paise: Math.round(next.freeDeliveryThreshold * 100),
-          default_estimated_delivery: next.defaultEstimatedDelivery,
-          pin_code_rules: next.pinCodeRules,
-          platform_fee_enabled: next.platformFeeEnabled,
-          platform_fee_paise: Math.round(next.platformFee * 100),
-          packaging_fee_enabled: next.packagingFeeEnabled,
-          packaging_fee_paise: Math.round(next.packagingFee * 100),
-          cod_enabled: next.codEnabled,
-          cod_advance_percentage: next.codAdvancePercentage,
-          cod_min_order_paise: Math.round(next.codMinOrderAmount * 100),
-          cod_max_order_paise: Math.round(next.codMaxOrderAmount * 100),
-          allow_partial_cod_collection: next.allowPartialCodCollection,
-          prepaid_enabled: next.prepaidEnabled,
-          prepaid_advance_percentage: next.prepaidAdvancePercentage,
-          coupons: next.coupons,
-          refund_policy: next.refundPolicy,
-          updated_at: next.updatedAt,
-        },
-        { onConflict: "id" }
-      );
-    } catch {
-      // Non-blocking
-    }
+  if (!supabase) return;
+  const { error } = await supabase.from("payment_charge_settings").upsert(
+    {
+      id: "default",
+      delivery_enabled: next.deliveryEnabled,
+      standard_delivery_fee_paise: Math.round(next.standardDeliveryFee * 100),
+      free_delivery_threshold_paise: Math.round(next.freeDeliveryThreshold * 100),
+      default_estimated_delivery: next.defaultEstimatedDelivery,
+      pin_code_rules: next.pinCodeRules,
+      platform_fee_enabled: next.platformFeeEnabled,
+      platform_fee_paise: Math.round(next.platformFee * 100),
+      packaging_fee_enabled: next.packagingFeeEnabled,
+      packaging_fee_paise: Math.round(next.packagingFee * 100),
+      cod_enabled: next.codEnabled,
+      cod_advance_percentage: next.codAdvancePercentage,
+      cod_min_order_paise: Math.round(next.codMinOrderAmount * 100),
+      cod_max_order_paise: Math.round(next.codMaxOrderAmount * 100),
+      allow_partial_cod_collection: next.allowPartialCodCollection,
+      prepaid_enabled: next.prepaidEnabled,
+      prepaid_advance_percentage: next.prepaidAdvancePercentage,
+      coupons: next.coupons,
+      refund_policy: next.refundPolicy,
+      updated_at: next.updatedAt,
+    },
+    { onConflict: "id" }
+  );
+  if (error) {
+    throw new Error(describeSupabaseError(error, "Failed to save online settings"));
   }
 }
 

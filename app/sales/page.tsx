@@ -510,7 +510,7 @@ export default function AddSalePage() {
       })
       .catch((loadError) => {
         if (!active || !merged.size) return;
-        showToast("warning", `Could not reach Firebase; using the pending bills saved on this device. ${loadError instanceof Error ? loadError.message : "Database error"}`);
+        showToast("warning", `Could not reach Supabase; using the pending bills saved on this device. ${loadError instanceof Error ? loadError.message : "Database error"}`);
       })
       .finally(() => {
         if (active) setPendingBillsLoaded(true);

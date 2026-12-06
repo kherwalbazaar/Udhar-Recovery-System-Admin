@@ -1,6 +1,11 @@
-import { get, ref, remove, set, update } from "firebase/database";
-import { db } from "./firebase";
 import type { CustomerSummary } from "./store";
+import {
+  completeShopPendingBillRow,
+  deleteShopPendingBillRow,
+  fetchShopCompletedBillRows,
+  fetchShopPendingBillRows,
+  upsertShopPendingBillRow,
+} from "./supabase-db";
 
 export type PendingBillItem = {
   name: string;
@@ -43,19 +48,10 @@ export function isPendingBillExpired(bill: { updatedAt?: number }): boolean {
 
 const localKey = (id: string) => `udhar_pending_bill_v1_${id}`;
 
-/** Firebase rejects `undefined` values, so drop them before every write. */
-function stripUndefined<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((entry) => stripUndefined(entry)) as unknown as T;
-  }
-  if (value && typeof value === "object") {
-    const clean: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (entry !== undefined) clean[key] = stripUndefined(entry);
-    }
-    return clean as T;
-  }
-  return value;
+function toItems(raw: unknown): PendingBillItem[] {
+  if (Array.isArray(raw)) return raw.filter(Boolean) as PendingBillItem[];
+  if (raw && typeof raw === "object") return Object.values(raw).filter(Boolean) as PendingBillItem[];
+  return [];
 }
 
 export function normalizePendingBill(raw: Partial<PendingBill> & { id: string }): PendingBill {
@@ -103,7 +99,7 @@ export function fetchLocalPendingBills(): PendingBill[] {
         }
       }
     } catch {
-      // Ignore a damaged local recovery copy; Firebase remains authoritative.
+      // Ignore a damaged local recovery copy; Supabase remains authoritative.
     }
   }
   return bills;
@@ -119,11 +115,6 @@ export function deleteLocalPendingBill(id: string): void {
   try { window.localStorage.removeItem(localKey(id)); } catch { /* best effort cleanup */ }
 }
 
-/**
- * Keep the device copy on disk but flag it as finished. Used right after a sale
- * is recorded so a page reload cannot bring the completed bill back as pending,
- * even when the Firebase cleanup has not run yet.
- */
 export function markLocalPendingBillCompleted(id: string): void {
   if (typeof window === "undefined") return;
   try {
@@ -141,41 +132,54 @@ export function markLocalPendingBillCompleted(id: string): void {
 
 export type PendingBillSnapshot = {
   bills: PendingBill[];
-  /** Bills that were already turned into real sales and must never reopen. */
   completedIds: string[];
 };
 
 export async function fetchPendingBillSnapshot(): Promise<PendingBillSnapshot> {
-  const [pendingSnapshot, completedSnapshot] = await Promise.all([
-    get(ref(db, "pendingBills")),
-    get(ref(db, "completedBills")),
+  const [pendingRows, completedRows] = await Promise.all([
+    fetchShopPendingBillRows(),
+    fetchShopCompletedBillRows(),
   ]);
-  const raw = pendingSnapshot.val() as Record<string, Omit<PendingBill, "id"> & { id?: string }> | null;
-  const completed = completedSnapshot.val() as Record<string, { status?: string }> | null;
-  const completedIds = Object.entries(completed ?? {})
-    .filter(([, marker]) => marker?.status === "COMPLETED")
-    .map(([id]) => id);
+
+  const completedMap = new Set(
+    completedRows
+      .filter((r) => r.status === "COMPLETED")
+      .map((r) => String(r.id ?? ""))
+      .filter(Boolean)
+  );
+  const completedIds = Array.from(completedMap);
+
   const bills: PendingBill[] = [];
-  if (raw) {
-    for (const [id, bill] of Object.entries(raw)) {
-      if (!bill || completed?.[id]?.status === "COMPLETED") continue;
-      if (isPendingBillExpired(bill)) {
-        void deletePendingBill(id).catch(() => {});
-        deleteLocalPendingBill(id);
-      } else if (bill.status === "PENDING") {
-        bills.push(normalizePendingBill({ ...bill, id }));
-      }
+  for (const row of pendingRows) {
+    const id = String(row.id ?? "");
+    if (!id || completedMap.has(id)) continue;
+    const mapped: Partial<PendingBill> & { id: string } = {
+      id,
+      name: String(row.name ?? ""),
+      mobile: String(row.mobile ?? ""),
+      address: String(row.address ?? ""),
+      isSaved: Boolean(row.is_saved),
+      items: toItems(row.items),
+      title: row.title ? String(row.title) : undefined,
+      customer: (row.customer as CustomerSummary | null) ?? null,
+      invoiceNo: row.invoice_no ? String(row.invoice_no) : null,
+      paymentMode: row.payment_mode ? String(row.payment_mode) : "Cash",
+      cgstAmount: Number(row.cgst_amount ?? 0),
+      received: Number(row.received ?? 0),
+      receivedTouched: Boolean(row.received_touched),
+      updatedAt: Number(row.updated_at ?? 0),
+      status: (row.status as PendingBillStatus) ?? "PENDING",
+      completedAt: row.completed_at != null ? Number(row.completed_at) : undefined,
+    };
+    if (isPendingBillExpired(mapped)) {
+      void deletePendingBill(id).catch(() => {});
+      deleteLocalPendingBill(id);
+    } else if (mapped.status === "PENDING") {
+      bills.push(normalizePendingBill(mapped));
     }
   }
   bills.sort((a, b) => b.updatedAt - a.updatedAt);
   return { bills, completedIds };
-}
-
-/** Firebase stores arrays as numeric-key objects, so normalise them back. */
-function toItems(raw: unknown): PendingBillItem[] {
-  if (Array.isArray(raw)) return raw.filter(Boolean) as PendingBillItem[];
-  if (raw && typeof raw === "object") return Object.values(raw).filter(Boolean) as PendingBillItem[];
-  return [];
 }
 
 export async function fetchPendingBills(): Promise<PendingBill[]> {
@@ -183,17 +187,30 @@ export async function fetchPendingBills(): Promise<PendingBill[]> {
 }
 
 export async function savePendingBill(bill: PendingBill): Promise<void> {
-  await set(ref(db, `pendingBills/${bill.id}`), stripUndefined(bill));
-}
-
-/** Close a pending bill after its sale record has been written. */
-export async function completePendingBill(id: string): Promise<void> {
-  await update(ref(db, `pendingBills/${id}`), {
-    status: "COMPLETED" satisfies PendingBillStatus,
-    completedAt: Date.now(),
+  await upsertShopPendingBillRow({
+    id: bill.id,
+    name: bill.name ?? "",
+    mobile: bill.mobile ?? "",
+    address: bill.address ?? "",
+    is_saved: Boolean(bill.isSaved),
+    items: bill.items ?? [],
+    title: bill.title ?? "Bill 1",
+    customer: bill.customer ?? null,
+    invoice_no: bill.invoiceNo ?? null,
+    payment_mode: bill.paymentMode ?? "Cash",
+    cgst_amount: Number(bill.cgstAmount ?? 0),
+    received: Number(bill.received ?? 0),
+    received_touched: Boolean(bill.receivedTouched),
+    updated_at: Number(bill.updatedAt ?? Date.now()),
+    status: bill.status ?? "PENDING",
+    completed_at: bill.completedAt ?? null,
   });
 }
 
+export async function completePendingBill(id: string): Promise<void> {
+  await completeShopPendingBillRow(id);
+}
+
 export async function deletePendingBill(id: string): Promise<void> {
-  await remove(ref(db, `pendingBills/${id}`));
+  await deleteShopPendingBillRow(id);
 }

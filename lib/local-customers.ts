@@ -2,7 +2,7 @@ import { createCustomer, fetchCustomers, type CustomerSummary } from "./store";
 
 /**
  * Customers typed on the Sales page are kept on this device first so the bill
- * can be built instantly and offline. They are written to Firebase only when the
+ * can be built instantly and offline. They are written to Supabase only when the
  * bill is completed (see `pushLocalCustomer`).
  */
 
@@ -86,8 +86,8 @@ export function removeLocalCustomerDraft(id: string): void {
 }
 
 /**
- * Persist a device-only customer to Firebase when the bill is completed.
- * An existing Firebase customer with the same mobile number is reused so the
+ * Persist a device-only customer to Supabase when the bill is completed.
+ * An existing Supabase customer with the same mobile number is reused so the
  * khata stays under one ledger.
  */
 export async function pushLocalCustomer(customer: CustomerSummary): Promise<CustomerSummary> {

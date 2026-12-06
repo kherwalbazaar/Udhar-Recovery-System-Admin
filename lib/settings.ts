@@ -1,5 +1,8 @@
-import { get, onValue, ref, set } from "firebase/database";
-import { db } from "./firebase";
+import {
+  checkShopDatabaseConnected,
+  fetchSettingsRaw,
+  upsertShopSettingsRow,
+} from "./supabase-db";
 import {
   CACHE_KEYS,
   onValueWithCache,
@@ -147,18 +150,18 @@ export function readCachedSettings(): AppSettings {
 }
 
 export async function fetchSettings(): Promise<AppSettings> {
-  const snap = await get(ref(db, "settings"));
-  const normalized = normalizeSettings(snap.val());
-  if (snap.exists()) {
+  const raw = await fetchSettingsRaw();
+  const normalized = normalizeSettings(raw);
+  if (raw) {
     writeCache(CACHE_KEYS.SETTINGS, normalized);
   }
   return normalized;
 }
 
 export async function ensureSettingsSeeded(): Promise<AppSettings> {
-  const snap = await get(ref(db, "settings"));
-  if (snap.exists() && snap.val() !== null) {
-    const normalized = normalizeSettings(snap.val());
+  const raw = await fetchSettingsRaw();
+  if (raw !== null) {
+    const normalized = normalizeSettings(raw);
     writeCache(CACHE_KEYS.SETTINGS, normalized);
     return normalized;
   }
@@ -170,7 +173,6 @@ export function subscribeSettings(
   onError?: (error: Error) => void
 ): () => void {
   const unsubDb = onValueWithCache(
-    ref(db, "settings"),
     CACHE_KEYS.SETTINGS,
     (snap) => {
       onData(normalizeSettings(snap.val()));
@@ -196,15 +198,19 @@ export function subscribeSettings(
 export function subscribeDatabaseConnected(
   onChange: (connected: boolean) => void
 ): () => void {
-  return onValue(
-    ref(db, ".info/connected"),
-    (snap) => {
-      onChange(Boolean(snap.val()));
-    },
-    () => {
-      onChange(false);
-    }
-  );
+  let active = true;
+  const check = async () => {
+    const ok = await checkShopDatabaseConnected();
+    if (active) onChange(ok);
+  };
+  void check();
+  const timer = setInterval(() => {
+    void check();
+  }, 15000);
+  return () => {
+    active = false;
+    clearInterval(timer);
+  };
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
@@ -239,7 +245,12 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
     updatedAt: Date.now(),
   };
 
-  await set(ref(db, "settings"), payload);
+  await upsertShopSettingsRow({
+    shop: payload.shop,
+    billing: payload.billing,
+    reminders: payload.reminders,
+    updatedAt: payload.updatedAt ?? Date.now(),
+  });
   writeCache(CACHE_KEYS.SETTINGS, payload);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: payload }));

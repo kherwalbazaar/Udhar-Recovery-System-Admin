@@ -1,8 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ref, push, set, update, remove, get } from "firebase/database";
-import { onValueWithCache, CACHE_KEYS, triggerActionRefresh } from "@/lib/cache";import {
+import { onValueWithCache, CACHE_KEYS, triggerActionRefresh } from "@/lib/cache";
+import {
+  createShopSupplier,
+  deleteShopSupplierTransaction,
+  fetchProductsRawMap,
+  insertShopSupplierProduct,
+  insertShopSupplierTransaction,
+  updateShopSupplierTotal,
+  updateShopSupplierTransaction,
+  upsertShopProduct,
+} from "@/lib/supabase-db";
+import {
   Users,
   ArrowUpRight,
   Clock,
@@ -24,7 +34,6 @@ import { onValueWithCache, CACHE_KEYS, triggerActionRefresh } from "@/lib/cache"
 import AppShell from "@/components/AppShell";
 import PageBackButton from "@/components/PageBackButton";
 import { useToast } from "@/components/ToastProvider";
-import { db } from "@/lib/firebase";
 import {
   buildSuppliers,
   supplierRunningBalances,
@@ -180,9 +189,7 @@ export default function SuppliersPage() {
   const [addSubmitting, setAddSubmitting] = useState(false);
 
   useEffect(() => {
-    const suppliersRef = ref(db, "suppliers");
     const unsub = onValueWithCache(
-      suppliersRef,
       CACHE_KEYS.SUPPLIERS,
       (snap) => {
         setData(buildSuppliers((snap.val() as RawMap) ?? null));
@@ -288,21 +295,18 @@ export default function SuppliersPage() {
     try {
       const dateKey = entryForm.date || todayKey();
       const createdAt = Date.now();
-      const txnKey = push(
-        ref(db, `suppliers/${selected.id}/transactions`)
-      ).key;
-      const updates: Record<string, unknown> = {
-        [`suppliers/${selected.id}/transactions/${txnKey}`]: {
-          amount,
-          itemName: details,
-          date: dateKey,
-          type: "purchase",
-          createdAt,
-        },
-        [`suppliers/${selected.id}/totalAmount`]:
-          (selected.totalAmount ?? 0) + amount,
-      };
-      await update(ref(db), updates);
+      await insertShopSupplierTransaction({
+        supplierId: selected.id,
+        amount,
+        itemName: details,
+        date: dateKey,
+        type: "purchase",
+        createdAt,
+      });
+      await updateShopSupplierTotal(
+        selected.id,
+        (selected.totalAmount ?? 0) + amount
+      );
       triggerActionRefresh();
       setEntryForm({ details: "", amount: "", date: "" });
       setEntryOpen(false);
@@ -345,10 +349,7 @@ export default function SuppliersPage() {
     setProductSubmitting(true);
     setProductError(null);
     try {
-      const catalogSnapshot = await get(ref(db, "products"));
-      const catalogProducts = catalogSnapshot.val() as
-        | Record<string, Record<string, unknown>>
-        | null;
+      const catalogProducts = await fetchProductsRawMap();
       const existingCatalogEntry = Object.entries(catalogProducts ?? {}).find(
         ([key, product]) =>
           String(product.name ?? key).trim().toLowerCase() === name.toLowerCase()
@@ -360,41 +361,54 @@ export default function SuppliersPage() {
       const existingBarcode = String(existingCatalogProduct?.barcode ?? "");
       const existingUnit = String(existingCatalogProduct?.unit ?? "");
       const createdAt = Date.now();
-      const productRef = push(ref(db, `suppliers/${selected.id}/products`));
-      const updates: Record<string, unknown> = {
-        [`suppliers/${selected.id}/products/${productRef.key}`]: {
-          name,
-          purchase,
-          ...(barcode ? { barcode } : {}),
-          mrp,
-          sale,
-          ...(size ? { size } : {}),
-          quantity,
-          createdAt,
-        },
-      };
+
+      await insertShopSupplierProduct({
+        supplierId: selected.id,
+        name,
+        purchase,
+        ...(barcode ? { barcode } : {}),
+        mrp,
+        sale,
+        ...(size ? { size } : {}),
+        quantity,
+        createdAt,
+      });
 
       if (existingCatalogProduct?.origin !== "catalog") {
-        updates[`products/${productKey}`] = {
-          ...existingCatalogProduct,
-          name: String(existingCatalogProduct?.name ?? name),
-          origin: "catalog",
-          ...(barcode || existingBarcode
-            ? { barcode: barcode || existingBarcode }
-            : {}),
-          mrp,
-          cost: purchase,
-          sale,
-          ...(size || existingUnit
-            ? { unit: size || existingUnit }
-            : {}),
-          active: existingCatalogProduct?.active ?? true,
-          trackStock: existingCatalogProduct?.trackStock ?? true,
-          createdAt: Number(existingCatalogProduct?.createdAt ?? createdAt),
-        };
+        await upsertShopProduct(
+          {
+            id: productKey,
+            name: String(existingCatalogProduct?.name ?? name),
+            origin: "catalog",
+            barcode: barcode || existingBarcode || undefined,
+            qrCode: existingCatalogProduct?.qrCode
+              ? String(existingCatalogProduct.qrCode)
+              : undefined,
+            category: existingCatalogProduct?.category
+              ? String(existingCatalogProduct.category)
+              : undefined,
+            unit: size || existingUnit || undefined,
+            mrp,
+            cost: purchase,
+            sale,
+            stock:
+              existingCatalogProduct?.stock != null
+                ? Number(existingCatalogProduct.stock)
+                : undefined,
+            active:
+              existingCatalogProduct?.active !== undefined
+                ? Boolean(existingCatalogProduct.active)
+                : true,
+            trackStock:
+              existingCatalogProduct?.trackStock !== undefined
+                ? Boolean(existingCatalogProduct.trackStock)
+                : true,
+            createdAt: Number(existingCatalogProduct?.createdAt ?? createdAt),
+          },
+          productKey
+        );
       }
 
-      await update(ref(db), updates);
       triggerActionRefresh();
       setProductForm({
         name: "",
@@ -426,20 +440,18 @@ export default function SuppliersPage() {
     try {
       const dateKey = settleDate || todayKey();
       const createdAt = Date.now();
-      const txnKey = push(
-        ref(db, `suppliers/${selected.id}/transactions`)
-      ).key;
-      const updates: Record<string, unknown> = {};
-      updates[`suppliers/${selected.id}/transactions/${txnKey}`] = {
+      await insertShopSupplierTransaction({
+        supplierId: selected.id,
         amount,
         itemName: settleDesc.trim() || "Settlement Payment",
         date: dateKey,
         type: "payment",
         createdAt,
-      };
-      updates[`suppliers/${selected.id}/totalAmount`] =
-        (selected.totalAmount ?? 0) - amount;
-      await update(ref(db), updates);
+      });
+      await updateShopSupplierTotal(
+        selected.id,
+        (selected.totalAmount ?? 0) - amount
+      );
       triggerActionRefresh();
       setSettleAmount("");
       setSettleDesc("");
@@ -466,17 +478,14 @@ export default function SuppliersPage() {
     setAddSubmitting(true);
     setAddError(null);
     try {
-      const createdAt = Date.now();
-      const supplierRef = push(ref(db, "suppliers"));
-      const record: Record<string, unknown> = {
+      await createShopSupplier({
         name,
         phone,
         address,
         totalAmount: 0,
         collectionType: "General",
-        createdAt,
-      };
-      await set(supplierRef, record);
+        createdAt: Date.now(),
+      });
       triggerActionRefresh();
       setAddOpen(false);
       setAddForm({ name: "", phone: "", address: "" });
@@ -509,13 +518,10 @@ export default function SuppliersPage() {
     setEditSubmitting(true);
     setEditError(null);
     try {
-      const updates: Record<string, unknown> = {};
-      updates[
-        `suppliers/${selected.id}/transactions/${editTxn.id}/itemName`
-      ] = itemName;
-      updates[`suppliers/${selected.id}/transactions/${editTxn.id}/amount`] =
-        amount;
-      await update(ref(db), updates);
+      await updateShopSupplierTransaction(editTxn.id, {
+        itemName,
+        amount,
+      });
       triggerActionRefresh();
       setEditTxn(null);
       showToast("success", "Supplier transaction updated.");
@@ -544,9 +550,8 @@ export default function SuppliersPage() {
     setDeleteSubmitting(true);
     setDeleteError(null);
     try {
-      await remove(
-        ref(db, `suppliers/${selected.id}/transactions/${editTxn.id}`)
-      );
+      await deleteShopSupplierTransaction(editTxn.id);
+      triggerActionRefresh();
       setDeleteOpen(false);
       setEditTxn(null);
       showToast("success", "Supplier transaction deleted.");

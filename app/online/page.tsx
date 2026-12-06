@@ -357,6 +357,7 @@ export default function OnlineAdminPage() {
   // Supabase Realtime subscriptions across orders, customers, catalog, gallery
   useEffect(() => {
     let commerceTimer: ReturnType<typeof setTimeout> | null = null;
+    let customersTimer: ReturnType<typeof setTimeout> | null = null;
     let catalogTimer: ReturnType<typeof setTimeout> | null = null;
     let galleryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -367,6 +368,18 @@ export default function OnlineAdminPage() {
         commerceTimer = setTimeout(() => {
           void loadCommerce();
         }, 450);
+      },
+      onCustomersChange: () => {
+        if (customersTimer) clearTimeout(customersTimer);
+        customersTimer = setTimeout(() => {
+          void mergeOnlineCustomersWithKhata(
+            ordersRef.current,
+            registeredProfilesRef.current,
+            { writeBack: false }
+          ).then((merged) => {
+            setCustomers(merged);
+          });
+        }, 250);
       },
       onCatalogChange: () => {
         if (Date.now() - lastSelfCatalogSyncRef.current < 2500) return;
@@ -387,6 +400,7 @@ export default function OnlineAdminPage() {
     return () => {
       unsubSb();
       if (commerceTimer) clearTimeout(commerceTimer);
+      if (customersTimer) clearTimeout(customersTimer);
       if (catalogTimer) clearTimeout(catalogTimer);
       if (galleryTimer) clearTimeout(galleryTimer);
     };

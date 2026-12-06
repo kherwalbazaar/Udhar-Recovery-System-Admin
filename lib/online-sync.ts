@@ -924,28 +924,29 @@ export async function mergeOnlineCustomersWithKhata(
         map.set(key, existing);
       }
       if (p.uid && !existing.uid) existing.uid = p.uid;
+      const tsDiff = newerIso(p.updatedAt, existing.updatedAt);
       const incomingIsNewer =
-        mergeOpts.preferIncoming || newerIso(p.updatedAt, existing.updatedAt) >= 0;
-      if (p.name && (existing.name === "Customer" || incomingIsNewer)) {
+        tsDiff > 0 || (tsDiff === 0 && Boolean(mergeOpts.preferIncoming));
+      if (p.name && (existing.name === "Customer" || existing.name === "Kherwal Member" || incomingIsNewer)) {
         existing.name = p.name;
       }
       if (phone10 || phone) {
-        if (!existing.phone || mergeOpts.preferIncoming) {
+        if (!existing.phone || incomingIsNewer) {
           existing.phone = phone10 || phone;
         }
       }
-      if (email && (!existing.email || mergeOpts.preferIncoming)) {
+      if (email && (!existing.email || incomingIsNewer)) {
         existing.email = email;
       }
-      if (p.photoUrl) existing.photoUrl = p.photoUrl;
+      if (p.photoUrl && (!existing.photoUrl || incomingIsNewer)) existing.photoUrl = p.photoUrl;
       if (p.authProvider && !existing.authProvider) existing.authProvider = p.authProvider;
       if (p.address && (!existing.address || incomingIsNewer)) {
         existing.address = p.address;
       }
-      if (p.structuredAddress && (!existing.structuredAddress || mergeOpts.preferIncoming)) {
+      if (p.structuredAddress && (!existing.structuredAddress || incomingIsNewer)) {
         existing.structuredAddress = p.structuredAddress;
       }
-      if (Array.isArray(p.savedAddresses) && p.savedAddresses.length > 0) {
+      if (Array.isArray(p.savedAddresses) && p.savedAddresses.length > 0 && (!existing.savedAddresses?.length || incomingIsNewer)) {
         existing.savedAddresses = p.savedAddresses;
         existing.savedAddressesCount = p.savedAddresses.length;
       }
@@ -985,7 +986,10 @@ export async function mergeOnlineCustomersWithKhata(
 
   if (supabase) {
     try {
-      const { data, error } = await supabase.from("online_customers").select("*");
+      const { data, error } = await supabase
+        .from("online_customers")
+        .select("*")
+        .order("updated_at", { ascending: true });
       if (!error && Array.isArray(data)) {
         for (const row of data as Record<string, unknown>[]) {
           const phoneOrKey = String(row.phone_or_key || "").trim();
@@ -1510,6 +1514,7 @@ export async function saveOnlineSettingsToDb(
 
 export function subscribeAdminOnlineRealtime(handlers: {
   onCommerceChange?: () => void;
+  onCustomersChange?: () => void;
   onCatalogChange?: () => void;
   onGalleryChange?: () => void;
 }): () => void {
@@ -1525,7 +1530,10 @@ export function subscribeAdminOnlineRealtime(handlers: {
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "online_customers" },
-      () => handlers.onCommerceChange?.()
+      () => {
+        if (handlers.onCustomersChange) handlers.onCustomersChange();
+        else handlers.onCommerceChange?.();
+      }
     )
     .on(
       "postgres_changes",

@@ -155,6 +155,8 @@ CREATE TABLE IF NOT EXISTS public.refund_records (
 -- 2. Safe Column Migrations (for existing tables)
 ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS wallet_balance NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS wallet_transactions JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS blocked BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS wallet_used INTEGER NOT NULL DEFAULT 0;
 
 -- 3. Indexes

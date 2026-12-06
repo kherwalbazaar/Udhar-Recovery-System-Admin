@@ -29,6 +29,8 @@ export type OnlineCustomerProfileRecord = {
   photoUrl?: string;
   authProvider?: "phone" | "google";
   address: string;
+  blocked?: boolean;
+  blockedAt?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -171,6 +173,88 @@ export async function listOnlineCommerceData() {
     customers: store.customers,
     settings: store.settings,
   };
+}
+
+export async function setOnlineCustomerBlockedInStore({
+  key,
+  email,
+  uid,
+  blocked,
+}: {
+  key?: string;
+  email?: string;
+  uid?: string;
+  blocked: boolean;
+}): Promise<{ connected: boolean; updated: boolean }> {
+  return withStoreLock(async () => {
+    const { store, connected } = await readStore();
+    if (!connected) return { connected: false, updated: false };
+
+    const cleanKey = (key || "").trim();
+    const cleanEmail = (email || "").trim().toLowerCase();
+    const cleanUid = (uid || "").trim();
+    let updated = false;
+    const nowIso = new Date().toISOString();
+
+    store.customers = store.customers.map((c) => {
+      const match =
+        (cleanKey && c.key === cleanKey) ||
+        (cleanUid && c.uid === cleanUid) ||
+        (cleanEmail && c.email?.toLowerCase() === cleanEmail);
+      if (!match) return c;
+      updated = true;
+      return {
+        ...c,
+        blocked,
+        blockedAt: blocked ? nowIso : undefined,
+        updatedAt: nowIso,
+      };
+    });
+
+    if (updated) {
+      await writeStore(store);
+    }
+    return { connected: true, updated };
+  });
+}
+
+export async function deleteOnlineCustomerFromStore({
+  key,
+  email,
+  uid,
+  phone,
+}: {
+  key?: string;
+  email?: string;
+  uid?: string;
+  phone?: string;
+}): Promise<{ connected: boolean; deleted: boolean }> {
+  return withStoreLock(async () => {
+    const { store, connected } = await readStore();
+    if (!connected) return { connected: false, deleted: false };
+
+    const cleanKey = (key || "").trim();
+    const cleanEmail = (email || "").trim().toLowerCase();
+    const cleanUid = (uid || "").trim();
+    const cleanPhone = (phone || "").replace(/\D/g, "").slice(-10);
+
+    const before = store.customers.length;
+    store.customers = store.customers.filter((c) => {
+      if (cleanKey && c.key === cleanKey) return false;
+      if (cleanUid && c.uid === cleanUid) return false;
+      if (cleanEmail && c.email?.toLowerCase() === cleanEmail) return false;
+      if (cleanPhone && c.phone.replace(/\D/g, "").slice(-10) === cleanPhone) {
+        return false;
+      }
+      return true;
+    });
+
+    const deleted = store.customers.length !== before;
+    if (deleted) {
+      await writeStore(store);
+    }
+    return { connected: true, deleted };
+  });
 }
 
 export async function updateOnlineOrderStatus({

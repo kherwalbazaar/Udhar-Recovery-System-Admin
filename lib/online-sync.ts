@@ -32,6 +32,16 @@ export type MergedOnlineProduct = OnlineProduct & {
   syncedToFirebase?: boolean;
 };
 
+export type OnlineCustomerSavedAddress = {
+  id?: string;
+  label?: string;
+  recipientName?: string;
+  phone?: string;
+  formattedAddress?: string;
+  isDefault?: boolean;
+  structuredAddress?: Record<string, unknown>;
+};
+
 export type OnlineCustomerProfileRecord = {
   key: string;
   uid?: string;
@@ -41,9 +51,14 @@ export type OnlineCustomerProfileRecord = {
   photoUrl?: string;
   authProvider?: "phone" | "google";
   address: string;
-  savedAddresses?: Array<{ id: string; label: string; formattedAddress?: string }>;
+  structuredAddress?: Record<string, unknown> | null;
+  savedAddresses?: OnlineCustomerSavedAddress[];
   garmentSizes?: Record<string, unknown>;
   refundPreference?: Record<string, unknown>;
+  notificationPrefs?: Record<string, unknown>;
+  walletBalance?: number;
+  blocked?: boolean;
+  blockedAt?: string;
   appLanguage?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -58,7 +73,15 @@ export type MergedOnlineCustomer = {
   photoUrl?: string;
   authProvider?: "phone" | "google";
   address: string;
+  structuredAddress?: Record<string, unknown> | null;
+  savedAddresses?: OnlineCustomerSavedAddress[];
   savedAddressesCount?: number;
+  garmentSizes?: Record<string, unknown>;
+  refundPreference?: Record<string, unknown>;
+  notificationPrefs?: Record<string, unknown>;
+  walletBalance?: number;
+  blocked?: boolean;
+  blockedAt?: string;
   appLanguage?: string;
   orderCount: number;
   totalSpent: number;
@@ -982,7 +1005,12 @@ export async function mergeOnlineCustomersWithKhata(
     );
   };
 
-  const mergeProfileRecord = (p: OnlineCustomerProfileRecord) => {
+  const supabaseSourceKeys = new Set<string>();
+
+  const mergeProfileRecord = (
+    p: OnlineCustomerProfileRecord,
+    options: { preferIncoming?: boolean; fromSupabase?: boolean } = {}
+  ) => {
     const phone = String(p.phone || "").trim();
     const phone10 = normalizePhone10(phone);
     const email = p.email ? String(p.email).trim().toLowerCase() : undefined;
@@ -994,8 +1022,14 @@ export async function mergeOnlineCustomersWithKhata(
       normalizeName(p.name || "customer");
     if (!key) return;
 
+    if (options.fromSupabase) {
+      supabaseSourceKeys.add(key);
+      if (p.key) supabaseSourceKeys.add(p.key);
+    }
+
     const existing =
       map.get(key) ||
+      (p.key ? map.get(p.key) : undefined) ||
       (email
         ? Array.from(map.values()).find(
             (c) => c.email && c.email.toLowerCase() === email
@@ -1017,9 +1051,17 @@ export async function mergeOnlineCustomersWithKhata(
         photoUrl: p.photoUrl,
         authProvider: p.authProvider,
         address: p.address || "",
+        structuredAddress: p.structuredAddress ?? null,
+        savedAddresses: Array.isArray(p.savedAddresses) ? p.savedAddresses : undefined,
         savedAddressesCount: Array.isArray(p.savedAddresses)
           ? p.savedAddresses.length
           : undefined,
+        garmentSizes: p.garmentSizes,
+        refundPreference: p.refundPreference,
+        notificationPrefs: p.notificationPrefs,
+        walletBalance: p.walletBalance,
+        blocked: Boolean(p.blocked),
+        blockedAt: p.blockedAt,
         appLanguage: p.appLanguage,
         orderCount: 0,
         totalSpent: 0,
@@ -1035,18 +1077,46 @@ export async function mergeOnlineCustomersWithKhata(
         map.set(key, existing);
       }
       if (p.uid && !existing.uid) existing.uid = p.uid;
-      if (p.name && (existing.name === "Customer" || newerIso(p.updatedAt, existing.updatedAt) >= 0)) {
+      const incomingIsNewer =
+        options.preferIncoming || newerIso(p.updatedAt, existing.updatedAt) >= 0;
+      if (p.name && (existing.name === "Customer" || incomingIsNewer)) {
         existing.name = p.name;
       }
-      if ((phone10 || phone) && !existing.phone) existing.phone = phone10 || phone;
-      if (email && !existing.email) existing.email = email;
+      if (phone10 || phone) {
+        if (!existing.phone || options.preferIncoming) {
+          existing.phone = phone10 || phone;
+        }
+      }
+      if (email && (!existing.email || options.preferIncoming)) {
+        existing.email = email;
+      }
       if (p.photoUrl) existing.photoUrl = p.photoUrl;
       if (p.authProvider && !existing.authProvider) existing.authProvider = p.authProvider;
-      if (p.address && (!existing.address || newerIso(p.updatedAt, existing.updatedAt) >= 0)) {
+      if (p.address && (!existing.address || incomingIsNewer)) {
         existing.address = p.address;
       }
+      if (p.structuredAddress && (!existing.structuredAddress || options.preferIncoming)) {
+        existing.structuredAddress = p.structuredAddress;
+      }
       if (Array.isArray(p.savedAddresses) && p.savedAddresses.length > 0) {
+        existing.savedAddresses = p.savedAddresses;
         existing.savedAddressesCount = p.savedAddresses.length;
+      }
+      if (p.garmentSizes && Object.keys(p.garmentSizes).length > 0) {
+        existing.garmentSizes = p.garmentSizes;
+      }
+      if (p.refundPreference && Object.keys(p.refundPreference).length > 0) {
+        existing.refundPreference = p.refundPreference;
+      }
+      if (p.notificationPrefs && Object.keys(p.notificationPrefs).length > 0) {
+        existing.notificationPrefs = p.notificationPrefs;
+      }
+      if (typeof p.walletBalance === "number") {
+        existing.walletBalance = p.walletBalance;
+      }
+      if (typeof p.blocked === "boolean" && (options.preferIncoming || p.blocked)) {
+        existing.blocked = p.blocked;
+        existing.blockedAt = p.blocked ? p.blockedAt : undefined;
       }
       if (p.appLanguage) existing.appLanguage = p.appLanguage;
       if (p.createdAt && (!existing.createdAt || newerIso(existing.createdAt, p.createdAt) > 0)) {
@@ -1083,6 +1153,13 @@ export async function mergeOnlineCustomersWithKhata(
         photoUrl: c.photoUrl,
         authProvider: c.authProvider,
         address: c.address,
+        savedAddresses: c.savedAddresses,
+        garmentSizes: c.garmentSizes,
+        refundPreference: c.refundPreference,
+        notificationPrefs: c.notificationPrefs,
+        walletBalance: c.walletBalance,
+        blocked: c.blocked,
+        blockedAt: c.blockedAt,
         createdAt: c.createdAt,
         updatedAt: c.updatedAt || c.lastOrderAt,
       });
@@ -1099,25 +1176,61 @@ export async function mergeOnlineCustomersWithKhata(
         for (const row of data as Record<string, unknown>[]) {
           const phoneOrKey = String(row.phone_or_key || "").trim();
           if (!phoneOrKey) continue;
-          mergeProfileRecord({
-            key: phoneOrKey,
-            uid: row.uid ? String(row.uid) : undefined,
-            name: String(row.name || "Kherwal Member"),
-            phone: String(row.phone || ""),
-            email: row.email ? String(row.email) : undefined,
-            photoUrl: row.photo_url ? String(row.photo_url) : undefined,
-            authProvider:
-              row.auth_provider === "google" || row.auth_provider === "phone"
-                ? row.auth_provider
+          const notifPrefs =
+            row.notification_prefs && typeof row.notification_prefs === "object"
+              ? (row.notification_prefs as Record<string, unknown>)
+              : undefined;
+          const isBlocked =
+            typeof row.blocked === "boolean"
+              ? row.blocked
+              : Boolean(notifPrefs?.blocked);
+          const blockedAt =
+            typeof row.blocked_at === "string"
+              ? row.blocked_at
+              : typeof notifPrefs?.blockedAt === "string"
+                ? notifPrefs.blockedAt
+                : undefined;
+          mergeProfileRecord(
+            {
+              key: phoneOrKey,
+              uid: row.uid ? String(row.uid) : undefined,
+              name: String(row.name || "Kherwal Member"),
+              phone: String(row.phone || ""),
+              email: row.email ? String(row.email) : undefined,
+              photoUrl: row.photo_url ? String(row.photo_url) : undefined,
+              authProvider:
+                row.auth_provider === "google" || row.auth_provider === "phone"
+                  ? row.auth_provider
+                  : undefined,
+              address: String(row.address || ""),
+              structuredAddress:
+                row.structured_address && typeof row.structured_address === "object"
+                  ? (row.structured_address as Record<string, unknown>)
+                  : null,
+              savedAddresses: Array.isArray(row.saved_addresses)
+                ? (row.saved_addresses as OnlineCustomerSavedAddress[])
                 : undefined,
-            address: String(row.address || ""),
-            savedAddresses: Array.isArray(row.saved_addresses)
-              ? (row.saved_addresses as OnlineCustomerProfileRecord["savedAddresses"])
-              : undefined,
-            appLanguage: row.app_language ? String(row.app_language) : undefined,
-            createdAt: row.created_at ? String(row.created_at) : undefined,
-            updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-          });
+              garmentSizes:
+                row.garment_sizes && typeof row.garment_sizes === "object"
+                  ? (row.garment_sizes as Record<string, unknown>)
+                  : undefined,
+              refundPreference:
+                row.refund_preference && typeof row.refund_preference === "object"
+                  ? (row.refund_preference as Record<string, unknown>)
+                  : undefined,
+              notificationPrefs: notifPrefs,
+              walletBalance:
+                typeof row.wallet_balance === "number"
+                  ? row.wallet_balance
+                  : undefined,
+              blocked: isBlocked,
+              blockedAt,
+              appLanguage: row.app_language ? String(row.app_language) : undefined,
+              createdAt: row.created_at ? String(row.created_at) : undefined,
+              updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+            },
+            { preferIncoming: true, fromSupabase: true }
+          );
         }
       }
     } catch {
@@ -1186,10 +1299,11 @@ export async function mergeOnlineCustomersWithKhata(
       // Non-blocking
     }
 
-    if (supabase && merged.length > 0) {
+    const missingInSupabase = merged.filter((c) => !supabaseSourceKeys.has(c.key));
+    if (supabase && missingInSupabase.length > 0) {
       try {
         const { error } = await supabase.from("online_customers").upsert(
-          merged.map((c) => ({
+          missingInSupabase.map((c) => ({
             phone_or_key: c.key,
             uid: c.uid || null,
             name: c.name,
@@ -1209,7 +1323,7 @@ export async function mergeOnlineCustomersWithKhata(
         );
         if (error) {
           await supabase.from("online_customers").upsert(
-            merged.map((c) => ({
+            missingInSupabase.map((c) => ({
               phone_or_key: c.key,
               name: c.name,
               phone: c.phone || "",
@@ -1272,6 +1386,172 @@ export async function syncOnlineCustomerToKhata(
   }
 
   return created.id;
+}
+
+export async function toggleOnlineCustomerBlock(
+  customer: MergedOnlineCustomer,
+  blocked: boolean
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const safeKey = sanitizeFirebaseKey(customer.key);
+
+  try {
+    await update(ref(db, `online/customers/${safeKey}`), {
+      blocked,
+      blockedAt: blocked ? nowIso : null,
+      updatedAt: nowIso,
+    });
+    if (blocked) {
+      await set(ref(db, `online/blockedCustomers/${safeKey}`), {
+        key: customer.key,
+        name: customer.name,
+        phone: customer.phone || "",
+        email: customer.email || null,
+        uid: customer.uid || null,
+        blockedAt: nowIso,
+      });
+    } else {
+      await remove(ref(db, `online/blockedCustomers/${safeKey}`));
+    }
+  } catch {
+    // Non-blocking
+  }
+
+  if (supabase) {
+    const nextPrefs = {
+      ...(customer.notificationPrefs || {
+        orderUpdates: true,
+        offersAndPromos: true,
+      }),
+      blocked,
+      blockedAt: blocked ? nowIso : null,
+    };
+
+    const matchKeys = Array.from(
+      new Set(
+        [
+          customer.key,
+          normalizePhone10(customer.phone),
+          customer.email ? sanitizeFirebaseKey(customer.email.toLowerCase()) : "",
+        ].filter(Boolean)
+      )
+    );
+
+    let updatedSupabase = false;
+    for (const k of matchKeys) {
+      const { error } = await supabase
+        .from("online_customers")
+        .update({
+          blocked,
+          notification_prefs: nextPrefs,
+          updated_at: nowIso,
+        })
+        .eq("phone_or_key", k);
+      if (!error) {
+        updatedSupabase = true;
+      } else {
+        // Fallback when live Supabase table does not have a dedicated `blocked` column yet
+        const fallbackRes = await supabase
+          .from("online_customers")
+          .update({
+            notification_prefs: nextPrefs,
+            updated_at: nowIso,
+          })
+          .eq("phone_or_key", k);
+        if (!fallbackRes.error) updatedSupabase = true;
+      }
+    }
+
+    if (!updatedSupabase && customer.uid) {
+      const { error } = await supabase
+        .from("online_customers")
+        .update({
+          notification_prefs: nextPrefs,
+          updated_at: nowIso,
+        })
+        .eq("uid", customer.uid);
+      if (error) {
+        throw new Error(describeSupabaseError(error, "Failed to update block status"));
+      }
+    }
+  }
+
+  try {
+    await fetch("/api/online/customers", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        key: customer.key,
+        email: customer.email,
+        uid: customer.uid,
+        blocked,
+      }),
+    });
+  } catch {
+    // Local file store optional
+  }
+}
+
+export async function deleteOnlineCustomer(
+  customer: MergedOnlineCustomer
+): Promise<void> {
+  const candidateKeys = Array.from(
+    new Set(
+      [
+        customer.key,
+        normalizePhone10(customer.phone),
+        customer.email ? sanitizeFirebaseKey(customer.email.toLowerCase()) : "",
+        customer.uid ? sanitizeFirebaseKey(customer.uid) : "",
+      ].filter(Boolean)
+    )
+  );
+
+  try {
+    await Promise.allSettled(
+      candidateKeys.flatMap((k) => [
+        remove(ref(db, `online/customers/${sanitizeFirebaseKey(k)}`)),
+        remove(ref(db, `online/blockedCustomers/${sanitizeFirebaseKey(k)}`)),
+      ])
+    );
+  } catch {
+    // Non-blocking
+  }
+
+  if (supabase) {
+    for (const k of candidateKeys) {
+      const { error } = await supabase
+        .from("online_customers")
+        .delete()
+        .eq("phone_or_key", k);
+      if (error) {
+        throw new Error(describeSupabaseError(error, "Failed to delete customer from Supabase"));
+      }
+    }
+    if (customer.uid) {
+      await supabase.from("online_customers").delete().eq("uid", customer.uid);
+    }
+    if (customer.email) {
+      await supabase
+        .from("online_customers")
+        .delete()
+        .eq("email", customer.email.toLowerCase());
+    }
+  }
+
+  try {
+    await fetch("/api/online/customers", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        key: customer.key,
+        email: customer.email,
+        uid: customer.uid,
+        phone: customer.phone,
+      }),
+    });
+  } catch {
+    // Local file store optional
+  }
 }
 
 // ============================================================================

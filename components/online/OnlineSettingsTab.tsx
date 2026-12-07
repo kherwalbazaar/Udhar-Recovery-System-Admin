@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { useToast } from "@/components/ToastProvider";
+import CustomerAuthSettingsSection from "@/components/online/CustomerAuthSettingsSection";
 import { saveOnlineSettingsToDb } from "@/lib/online-sync";
 import {
   DEFAULT_PAYMENT_CHARGE_SETTINGS,
@@ -139,6 +140,9 @@ export default function OnlineSettingsTab({
           {saving ? "Saving..." : "Save Store Settings"}
         </button>
       </div>
+
+      {/* Customer Login & Authentication */}
+      <CustomerAuthSettingsSection />
 
       {/* Delivery & Fees */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

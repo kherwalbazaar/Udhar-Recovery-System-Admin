@@ -96,6 +96,13 @@ CREATE TABLE IF NOT EXISTS public.payment_charge_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS public.online_auth_settings (
+  id TEXT PRIMARY KEY DEFAULT 'default',
+  phone_otp_enabled BOOLEAN NOT NULL DEFAULT true,
+  google_signin_enabled BOOLEAN NOT NULL DEFAULT true,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS public.orders (
   order_id TEXT PRIMARY KEY,
   subtotal INTEGER NOT NULL,
@@ -363,6 +370,10 @@ INSERT INTO public.payment_charge_settings (id)
 VALUES ('default')
 ON CONFLICT (id) DO NOTHING;
 
+INSERT INTO public.online_auth_settings (id, phone_otp_enabled, google_signin_enabled)
+VALUES ('default', true, true)
+ON CONFLICT (id) DO NOTHING;
+
 -- 6. Schema & Table Grants
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
@@ -375,6 +386,7 @@ ALTER TABLE public.online_products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.online_gallery ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.online_customers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_charge_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.online_auth_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.refund_records ENABLE ROW LEVEL SECURITY;
@@ -409,6 +421,9 @@ CREATE POLICY "Allow full access" ON public.online_customers FOR ALL TO anon, au
 
 DROP POLICY IF EXISTS "Allow full access" ON public.payment_charge_settings;
 CREATE POLICY "Allow full access" ON public.payment_charge_settings FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow full access" ON public.online_auth_settings;
+CREATE POLICY "Allow full access" ON public.online_auth_settings FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow full access" ON public.orders;
 CREATE POLICY "Allow full access" ON public.orders FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
@@ -468,6 +483,7 @@ DECLARE
     'online_gallery',
     'online_customers',
     'payment_charge_settings',
+    'online_auth_settings',
     'orders',
     'payment_transactions',
     'refund_records',

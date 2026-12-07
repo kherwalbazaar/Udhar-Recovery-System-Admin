@@ -495,8 +495,9 @@ export default function OnlineAdminPage() {
       subtitle: "Online prepaid, COD advance, delivery collection, and refund audit log.",
     },
     settings: {
-      title: "Delivery, COD & Coupons",
-      subtitle: "Configure shipping fees, COD rules, PIN-code rates, and discount coupons.",
+      title: "Online Store Settings",
+      subtitle:
+        "Configure customer login & authentication, shipping fees, COD rules, PIN-code rates, and coupons.",
     },
   };
 

@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Settings,
   ShoppingCart,
+  Ticket,
   Users,
   X,
 } from "lucide-react";
@@ -44,6 +45,7 @@ import OnlineProductsTab from "@/components/online/OnlineProductsTab";
 import OnlineCategoriesTab from "@/components/online/OnlineCategoriesTab";
 import OnlineGalleryTab from "@/components/online/OnlineGalleryTab";
 import OnlineCustomersTab from "@/components/online/OnlineCustomersTab";
+import OnlineCouponsTab from "@/components/online/OnlineCouponsTab";
 import OnlinePaymentsTab from "@/components/online/OnlinePaymentsTab";
 import OnlineSettingsTab from "@/components/online/OnlineSettingsTab";
 import {
@@ -64,6 +66,7 @@ type ActiveSection =
   | "categories"
   | "gallery"
   | "customers"
+  | "coupons"
   | "payments"
   | "settings";
 
@@ -382,6 +385,13 @@ export default function OnlineAdminPage() {
           void loadGallery();
         }, 450);
       },
+      onCouponsChange: () => {
+        if (Date.now() - lastSelfCommerceSyncRef.current < 2500) return;
+        if (commerceTimer) clearTimeout(commerceTimer);
+        commerceTimer = setTimeout(() => {
+          void loadCommerce();
+        }, 450);
+      },
     });
 
     return () => {
@@ -417,12 +427,13 @@ export default function OnlineAdminPage() {
       categoryCount: categories.length,
       galleryCount: imageUrls.size,
       customerCount: customers.length,
+      couponCount: settings.coupons.length,
       orderCount: orders.length,
       pendingOrderCount: pendingOrders.length,
       totalRevenue,
       pendingCod,
     };
-  }, [orders, products, galleryImages, categories, customers.length]);
+  }, [orders, products, galleryImages, categories, customers.length, settings.coupons.length]);
 
   const handleRefreshAll = () => {
     void loadCommerce();
@@ -471,6 +482,11 @@ export default function OnlineAdminPage() {
       title: "Online Customers",
       subtitle: "Registered profile accounts and ordering customers from Kherwal Bazaar Online.",
     },
+    coupons: {
+      title: "Coupon Management",
+      subtitle:
+        "Create, schedule, automate, and track customer coupon redemptions synced with Kherwal Bazaar Online.",
+    },
     payments: {
       title: "Payments",
       subtitle: "Online prepaid, COD advance, delivery collection, and refund audit log.",
@@ -489,6 +505,12 @@ export default function OnlineAdminPage() {
     { id: "categories", label: "Categories", icon: FolderTree, badge: stats.categoryCount },
     { id: "gallery", label: "Gallery", icon: ImageIcon, badge: stats.galleryCount },
     { id: "customers", label: "Customers", icon: Users, badge: stats.customerCount },
+    {
+      id: "coupons",
+      label: "Coupon Management",
+      icon: Ticket,
+      badge: stats.couponCount,
+    },
     {
       id: "payments",
       label: "Payments",
@@ -718,6 +740,21 @@ export default function OnlineAdminPage() {
             />
           )}
 
+          {activeSection === "coupons" && (
+            <OnlineCouponsTab
+              initialCoupons={settings.coupons}
+              loading={ordersLoading}
+              onCouponsUpdated={(nextCoupons) => {
+                lastSelfCommerceSyncRef.current = Date.now();
+                setSettings((prev) => ({
+                  ...prev,
+                  coupons: nextCoupons,
+                  updatedAt: new Date().toISOString(),
+                }));
+              }}
+            />
+          )}
+
           {activeSection === "payments" && (
             <OnlinePaymentsTab
               transactions={transactions}
@@ -734,6 +771,7 @@ export default function OnlineAdminPage() {
                 setSettings(next);
                 void loadCommerce();
               }}
+              onOpenCoupons={() => selectSection("coupons")}
             />
           )}
         </main>

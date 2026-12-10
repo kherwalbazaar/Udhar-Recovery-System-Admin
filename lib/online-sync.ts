@@ -367,7 +367,7 @@ export async function syncOnlineCommerce(localPayload: {
 
   if (supabase) {
     try {
-      const [ordersRes, txRes, refRes, setRes] = await Promise.all([
+      const [ordersRes, txRes, refRes, setRes, couponsRes] = await Promise.all([
         supabase.from("orders").select("*").order("created_at", { ascending: false }),
         supabase
           .from("payment_transactions")
@@ -382,6 +382,10 @@ export async function syncOnlineCommerce(localPayload: {
           .select("*")
           .eq("id", "default")
           .maybeSingle(),
+        supabase
+          .from("online_coupons")
+          .select("*")
+          .order("created_at", { ascending: false }),
       ]);
 
       if (!ordersRes.error) {
@@ -483,6 +487,46 @@ export async function syncOnlineCommerce(localPayload: {
             updatedAt: String(s.updated_at || mergedSettings.updatedAt),
           };
         }
+      }
+
+      if (!couponsRes.error && Array.isArray(couponsRes.data)) {
+        mergedSettings = {
+          ...mergedSettings,
+          coupons: (couponsRes.data as Record<string, unknown>[]).map((r) => {
+            const type =
+              String(r.discount_type || "").toUpperCase() === "FLAT"
+                ? "FLAT"
+                : "PERCENT";
+            return {
+              id: r.id ? String(r.id) : undefined,
+              code: String(r.code || "").trim().toUpperCase(),
+              type,
+              value: Math.max(0, Number(r.discount_value || 0)),
+              minOrderAmount: Math.max(0, Number(r.min_order_amount || 0)),
+              maxDiscount:
+                type === "PERCENT" &&
+                r.max_discount_amount != null &&
+                Number(r.max_discount_amount) > 0
+                  ? Number(r.max_discount_amount)
+                  : null,
+              startDate: r.start_date ? String(r.start_date) : null,
+              expiresAt: r.expiry_date ? String(r.expiry_date) : null,
+              usageLimit:
+                r.usage_limit != null && Number(r.usage_limit) >= 1
+                  ? Math.floor(Number(r.usage_limit))
+                  : null,
+              perCustomerLimit: Math.max(
+                1,
+                Math.floor(Number(r.per_customer_limit || 1))
+              ),
+              usedCount: Math.max(0, Math.floor(Number(r.used_count || 0))),
+              active: typeof r.is_active === "boolean" ? r.is_active : true,
+              description: r.description ? String(r.description) : "",
+              createdAt: r.created_at ? String(r.created_at) : null,
+              updatedAt: r.updated_at ? String(r.updated_at) : null,
+            };
+          }),
+        };
       }
     } catch (err: unknown) {
       supabaseNote = err instanceof Error ? err.message : "Supabase unreachable";
@@ -1500,6 +1544,7 @@ export function subscribeAdminOnlineRealtime(handlers: {
   onCustomersChange?: () => void;
   onCatalogChange?: () => void;
   onGalleryChange?: () => void;
+  onCouponsChange?: () => void;
 }): () => void {
   if (!supabase) return () => {};
 
@@ -1522,6 +1567,14 @@ export function subscribeAdminOnlineRealtime(handlers: {
       "postgres_changes",
       { event: "*", schema: "public", table: "payment_charge_settings" },
       () => handlers.onCommerceChange?.()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "online_coupons" },
+      () => {
+        handlers.onCouponsChange?.();
+        handlers.onCommerceChange?.();
+      }
     )
     .on(
       "postgres_changes",

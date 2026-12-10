@@ -188,9 +188,12 @@ export type OnlineOrderRecord = {
   orderStatus: OrderStatus;
   paymentFailureReason?: string | null;
 
+  customerKey?: string;
   customer: {
+    uid?: string;
     name: string;
     phone: string;
+    email?: string;
     address: string;
     addressLabel?: string;
     note?: string;
@@ -208,15 +211,103 @@ export type PinCodeDeliveryRule = {
   estimatedDays?: string;
 };
 
+export type CouponAutomatedStatus =
+  | "ACTIVE"
+  | "SCHEDULED"
+  | "EXPIRED"
+  | "INACTIVE"
+  | "USAGE_LIMIT_REACHED";
+
 export type CouponConfig = {
+  id?: string;
   code: string;
   type: "PERCENT" | "FLAT";
   value: number;
-  maxDiscount?: number;
+  maxDiscount?: number | null;
   minOrderAmount?: number;
+  startDate?: string | null;
+  expiresAt?: string | null;
+  usageLimit?: number | null;
+  perCustomerLimit?: number;
+  usedCount?: number;
   active: boolean;
   description?: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 };
+
+export type CouponRedemptionRecord = {
+  id: string;
+  couponId: string;
+  couponCode: string;
+  orderId: string;
+  customerKey: string;
+  customerUid?: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  discountAmount: number;
+  orderTotal: number;
+  status: "APPLIED" | "CANCELLED";
+  orderStatus?: string;
+  paymentStatus?: string;
+  redeemedAt: string;
+  releasedAt?: string | null;
+};
+
+function parseCouponBoundaryDate(
+  value: string | null | undefined,
+  boundary: "start" | "end"
+): Date | null {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  let parsed: Date;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const [year, month, day] = raw.split("-").map(Number);
+    parsed =
+      boundary === "start"
+        ? new Date(year, (month || 1) - 1, day || 1, 0, 0, 0, 0)
+        : new Date(year, (month || 1) - 1, day || 1, 23, 59, 59, 999);
+  } else {
+    parsed = new Date(raw);
+  }
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
+export function isCouponScheduled(
+  startDate?: string | null,
+  now: Date = new Date()
+): boolean {
+  const parsed = parseCouponBoundaryDate(startDate, "start");
+  if (!parsed) return false;
+  return now.getTime() < parsed.getTime();
+}
+
+export function isCouponExpired(
+  expiresAt?: string | null,
+  now: Date = new Date()
+): boolean {
+  const parsed = parseCouponBoundaryDate(expiresAt, "end");
+  if (!parsed) return false;
+  return now.getTime() > parsed.getTime();
+}
+
+export function getCouponAutomatedStatus(
+  coupon: CouponConfig,
+  now: Date = new Date()
+): CouponAutomatedStatus {
+  if (!coupon.active) return "INACTIVE";
+  if (isCouponExpired(coupon.expiresAt, now)) return "EXPIRED";
+  if (isCouponScheduled(coupon.startDate, now)) return "SCHEDULED";
+  if (
+    coupon.usageLimit != null &&
+    coupon.usageLimit > 0 &&
+    Number(coupon.usedCount || 0) >= Number(coupon.usageLimit)
+  ) {
+    return "USAGE_LIMIT_REACHED";
+  }
+  return "ACTIVE";
+}
 
 export type RefundPolicyConfig = {
   codAdvanceRefundable: boolean;

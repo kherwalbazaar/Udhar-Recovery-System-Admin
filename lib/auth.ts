@@ -50,11 +50,29 @@ function hash(value: string): string {
   return `${h1.toString(36)}${h2.toString(36)}`;
 }
 
-function sessionToken(email = ADMIN_EMAIL, source: "supabase" | "local" = "local"): string {
+export function computeAdminSessionToken(
+  email = ADMIN_EMAIL,
+  source: "supabase" | "local" = "local"
+): string {
   if (source === "supabase") {
     return hash(`udhar-admin-db::${email.trim().toLowerCase()}::v1`);
   }
   return hash(`udhar-admin::${ADMIN_EMAIL}::${ADMIN_PASSWORD}::v1`);
+}
+
+function sessionToken(email = ADMIN_EMAIL, source: "supabase" | "local" = "local"): string {
+  return computeAdminSessionToken(email, source);
+}
+
+export function getAdminAuthHeaders(): Record<string, string> {
+  const session = readSession();
+  if (!session) return {};
+  return {
+    "x-admin-auth": "1",
+    "x-admin-email": session.email,
+    "x-admin-source": session.source || "local",
+    "x-admin-token": session.token,
+  };
 }
 
 function localStore(): Storage | null {

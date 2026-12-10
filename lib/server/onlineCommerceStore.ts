@@ -443,6 +443,29 @@ export async function cancelAndRefundOnlineOrder({
     order.refundRecord = refund;
     order.updatedAt = nowIso;
     await writeStore(store);
+
+    if (order.couponCode) {
+      const sbUrl = (
+        process.env.NEXT_PUBLIC_SUPABASE_URL ||
+        "https://fwzdgblpujqddqdlhpdr.supabase.co"
+      ).replace(/\/+$/, "");
+      const sbKey =
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+        "";
+      if (sbKey) {
+        await fetch(`${sbUrl}/rest/v1/rpc/release_online_coupon_redemption`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: sbKey,
+            Authorization: `Bearer ${sbKey}`,
+          },
+          body: JSON.stringify({ p_order_id: order.orderId }),
+        }).catch(() => {});
+      }
+    }
+
     return { order, refund };
   });
 }

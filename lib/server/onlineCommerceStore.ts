@@ -170,7 +170,7 @@ export async function listOnlineCommerceData() {
     orders: store.orders,
     transactions: store.transactions,
     refunds: store.refunds,
-    customers: store.customers,
+    customers: [],
     settings: store.settings,
   };
 }

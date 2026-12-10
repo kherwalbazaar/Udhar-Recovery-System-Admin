@@ -43,10 +43,12 @@ export default function OnlineCustomersTab({
   customers,
   loading,
   onReload,
+  onCustomerDeleted,
 }: {
   customers: MergedOnlineCustomer[];
   loading: boolean;
   onReload: () => Promise<void>;
+  onCustomerDeleted?: (key: string) => void;
 }) {
   const { showToast, confirmAction } = useToast();
   const [query, setQuery] = useState("");
@@ -139,6 +141,7 @@ export default function OnlineCustomersTab({
     setDeletingKey(customer.key);
     try {
       await deleteOnlineCustomer(customer);
+      onCustomerDeleted?.(customer.key);
       showToast("success", `${customer.name} deleted from database.`);
       setViewCustomerKey(null);
       await onReload();
@@ -320,14 +323,26 @@ export default function OnlineCustomersTab({
                       {activityLabel}
                     </td>
                     <td className="p-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setViewCustomerKey(c.key)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>View</span>
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setViewCustomerKey(c.key)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>View</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingKey === c.key || blockingKey === c.key}
+                          onClick={() => void handleDeleteCustomer(c)}
+                          title="Delete customer permanently"
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 transition disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{deletingKey === c.key ? "..." : "Delete"}</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );

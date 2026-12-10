@@ -35,7 +35,6 @@ import {
   syncOnlineProductsWithShop,
   type MergedOnlineCustomer,
   type MergedOnlineProduct,
-  type OnlineCustomerProfileRecord,
   type ShopInventoryItem,
   type SyncStatusSummary,
 } from "@/lib/online-sync";
@@ -251,7 +250,6 @@ export default function OnlineAdminPage() {
 
   const [customers, setCustomers] = useState<MergedOnlineCustomer[]>([]);
   const ordersRef = useRef<OnlineOrderRecord[]>([]);
-  const registeredProfilesRef = useRef<OnlineCustomerProfileRecord[]>([]);
   const lastSelfCommerceSyncRef = useRef<number>(0);
   const lastSelfCatalogSyncRef = useRef<number>(0);
   const lastSelfGallerySyncRef = useRef<number>(0);
@@ -285,14 +283,7 @@ export default function OnlineAdminPage() {
       setStoreConnected(Boolean(json.connected));
       setSyncStatus(synced.status);
 
-      const registeredList = Array.isArray(json.customers)
-        ? (json.customers as OnlineCustomerProfileRecord[])
-        : [];
-      registeredProfilesRef.current = registeredList;
-      const mergedCust = await mergeOnlineCustomersWithKhata(
-        synced.orders,
-        registeredList
-      );
+      const mergedCust = await mergeOnlineCustomersWithKhata(synced.orders);
       setCustomers(mergedCust);
       lastSelfCommerceSyncRef.current = Date.now();
     } catch (err: unknown) {
@@ -372,11 +363,7 @@ export default function OnlineAdminPage() {
       onCustomersChange: () => {
         if (customersTimer) clearTimeout(customersTimer);
         customersTimer = setTimeout(() => {
-          void mergeOnlineCustomersWithKhata(
-            ordersRef.current,
-            registeredProfilesRef.current,
-            { writeBack: false }
-          ).then((merged) => {
+          void mergeOnlineCustomersWithKhata(ordersRef.current).then((merged) => {
             setCustomers(merged);
           });
         }, 250);
@@ -417,12 +404,6 @@ export default function OnlineAdminPage() {
       0
     );
 
-    const customerKeys = new Set<string>();
-    orders.forEach((o) => {
-      const key = (o.customer.phone || o.customer.name || o.orderId).trim().toLowerCase();
-      if (key) customerKeys.add(key);
-    });
-
     const imageUrls = new Set<string>();
     galleryImages.forEach((g) => {
       if (g.url.trim()) imageUrls.add(g.url.trim().toLowerCase());
@@ -435,7 +416,7 @@ export default function OnlineAdminPage() {
       productCount: products.length,
       categoryCount: categories.length,
       galleryCount: imageUrls.size,
-      customerCount: Math.max(customers.length, customerKeys.size),
+      customerCount: customers.length,
       orderCount: orders.length,
       pendingOrderCount: pendingOrders.length,
       totalRevenue,
@@ -731,6 +712,9 @@ export default function OnlineAdminPage() {
               customers={customers}
               loading={ordersLoading}
               onReload={loadCommerce}
+              onCustomerDeleted={(deletedKey) =>
+                setCustomers((prev) => prev.filter((c) => c.key !== deletedKey))
+              }
             />
           )}
 

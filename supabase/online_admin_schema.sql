@@ -417,7 +417,14 @@ DROP POLICY IF EXISTS "Allow full access" ON public.online_gallery;
 CREATE POLICY "Allow full access" ON public.online_gallery FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow full access" ON public.online_customers;
-CREATE POLICY "Allow full access" ON public.online_customers FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "online_customers_select_policy" ON public.online_customers;
+DROP POLICY IF EXISTS "online_customers_insert_policy" ON public.online_customers;
+DROP POLICY IF EXISTS "online_customers_update_policy" ON public.online_customers;
+DROP POLICY IF EXISTS "online_customers_delete_policy" ON public.online_customers;
+CREATE POLICY "online_customers_select_policy" ON public.online_customers FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "online_customers_insert_policy" ON public.online_customers FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "online_customers_update_policy" ON public.online_customers FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "online_customers_delete_policy" ON public.online_customers FOR DELETE TO anon, authenticated USING (true);
 
 DROP POLICY IF EXISTS "Allow full access" ON public.payment_charge_settings;
 CREATE POLICY "Allow full access" ON public.payment_charge_settings FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);

@@ -1,8 +1,23 @@
 "use client";
 
 import { useMemo, useState, type FormEvent } from "react";
-import { Banknote, RotateCcw, Search, ShoppingBag, X } from "lucide-react";
+import {
+  Banknote,
+  CheckCircle2,
+  Clock,
+  MapPin,
+  Package,
+  Phone,
+  Printer,
+  RotateCcw,
+  Search,
+  ShoppingBag,
+  Truck,
+  X,
+} from "lucide-react";
 import { useToast } from "@/components/ToastProvider";
+import ShippingLabel, { type ShippingLabelData } from "@/components/ShippingLabel";
+import { readCachedSettings } from "@/lib/settings";
 import {
   recordOnlineAmountToSupabase,
   saveOnlineOrderMutationToDb,
@@ -30,16 +45,85 @@ const STATUS_BADGES: Record<string, string> = {
   PROCESSED: "bg-emerald-100 text-emerald-700",
 };
 
+const COURIER_PRESETS = [
+  "Kherwal Express",
+  "India Post",
+  "Delhivery",
+  "Ekart Logistics",
+  "DTDC",
+] as const;
+
 function StatusPill({ status }: { status: string }) {
   const cls = STATUS_BADGES[status] || "bg-slate-100 text-slate-700";
   return (
-    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${cls}`}>
+    <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${cls}`}>
       {status.replace(/_/g, " ")}
     </span>
   );
 }
 
 const fmtMoney = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+
+function formatShortDayMonth(date: Date): string {
+  const dd = String(date.getDate()).padStart(2, "0");
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  return `${dd} - ${mm}`;
+}
+
+function splitAddressLines(address: string): string[] {
+  const clean = String(address || "").trim();
+  if (!clean) return ["Address not provided"];
+  const parts = clean
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length <= 2) return [parts.join(", ")];
+  const mid = Math.ceil(parts.length / 2);
+  return [parts.slice(0, mid).join(", "), parts.slice(mid).join(", ")];
+}
+
+function buildInitialLabelData(order: OnlineOrderRecord): ShippingLabelData {
+  const shopSettings = readCachedSettings().shop;
+  const created = new Date(order.createdAt || Date.now());
+  const validCreated = Number.isNaN(created.getTime()) ? new Date() : created;
+  const cpd = new Date(validCreated.getTime() + 3 * 24 * 60 * 60 * 1000);
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const min = String(now.getMinutes()).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const yy = String(now.getFullYear()).slice(-2);
+
+  const compactId = order.orderId.replace(/[^A-Z0-9]/gi, "").toUpperCase();
+  const defaultAwb = `KB${compactId.slice(0, 12) || "000001"}`;
+
+  return {
+    serviceType: "STD",
+    courierName: "Kherwal Express",
+    orderId: order.orderId,
+    paymentMode: order.paymentMode === "COD" ? "COD" : "PREPAID",
+    zoneCode: "E",
+    marketplaceName: "Kherwal Bazaar",
+    awbNumber: defaultAwb,
+    routingCode: "(Z) BHD/KNT",
+    hbdDate: formatShortDayMonth(validCreated),
+    cpdDate: formatShortDayMonth(cpd),
+    customerName: (order.customer.name || "Customer").toUpperCase(),
+    customerAddress: splitAddressLines(order.customer.address),
+    customerPhone: order.customer.phone || "-",
+    sellerName: (shopSettings.shopName || "KHERWAL BAZAAR").toUpperCase(),
+    sellerAddress:
+      shopSettings.address || "Bahanada, Khunta, Mayurbhanj, Odisha - 757104",
+    sellerGstin: shopSettings.gstin || "21XXXXX0000X1Z5",
+    items: (order.items || []).map((item, idx) => ({
+      skuId: (item.slug || `ITEM-${idx + 1}`).toUpperCase(),
+      description: item.name || "Product",
+      qty: Number(item.qty || 1),
+    })),
+    sortCode: "B4",
+    printedAt: `${hh}${min} hrs, ${dd}/${mm}/${yy}`,
+  };
+}
 
 export default function OnlineOrdersTab({
   orders,
@@ -68,6 +152,28 @@ export default function OnlineOrdersTab({
   const [collectMethod, setCollectMethod] = useState<"Cash" | "UPI">("Cash");
   const [collectNote, setCollectNote] = useState("");
   const [collecting, setCollecting] = useState(false);
+
+  const [printLabelData, setPrintLabelData] = useState<ShippingLabelData | null>(null);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      ALL: orders.length,
+      PENDING_PAYMENT: 0,
+      CONFIRMED: 0,
+      PACKED: 0,
+      OUT_FOR_DELIVERY: 0,
+      DELIVERED: 0,
+      CANCELLED: 0,
+    };
+    let pendingCodTotal = 0;
+    for (const o of orders) {
+      counts[o.orderStatus] = (counts[o.orderStatus] || 0) + 1;
+      if (o.paymentMode === "COD" && o.orderStatus !== "CANCELLED") {
+        pendingCodTotal += Math.max(0, Number(o.remainingCodAmount || 0));
+      }
+    }
+    return { counts, pendingCodTotal };
+  }, [orders]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -133,6 +239,10 @@ export default function OnlineOrdersTab({
     setCollectAmount(String(order.remainingCodAmount));
     setCollectMethod("Cash");
     setCollectNote("");
+  };
+
+  const openPrintLabelModal = (order: OnlineOrderRecord) => {
+    setPrintLabelData(buildInitialLabelData(order));
   };
 
   const handleConfirmCodCollection = async (e: FormEvent) => {
@@ -296,8 +406,75 @@ export default function OnlineOrdersTab({
         </div>
       )}
 
+      {/* Summary KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <button
+          type="button"
+          onClick={() => setStatusFilter("ALL")}
+          className="rounded-xl border border-slate-200 bg-white p-3 text-left shadow-2xs transition hover:border-indigo-300"
+        >
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+            <span>Total Orders</span>
+            <ShoppingBag className="h-3.5 w-3.5 text-slate-400" />
+          </div>
+          <p className="mt-1 text-lg font-extrabold text-slate-900">{orders.length}</p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter("CONFIRMED")}
+          className="rounded-xl border border-slate-200 bg-white p-3 text-left shadow-2xs transition hover:border-indigo-300"
+        >
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+            <span>Ready to Pack</span>
+            <Package className="h-3.5 w-3.5 text-indigo-500" />
+          </div>
+          <p className="mt-1 text-lg font-extrabold text-indigo-700">
+            {(statusCounts.counts.CONFIRMED || 0) + (statusCounts.counts.PACKED || 0)}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter("OUT_FOR_DELIVERY")}
+          className="rounded-xl border border-slate-200 bg-white p-3 text-left shadow-2xs transition hover:border-purple-300"
+        >
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+            <span>Out for Delivery</span>
+            <Truck className="h-3.5 w-3.5 text-purple-500" />
+          </div>
+          <p className="mt-1 text-lg font-extrabold text-purple-700">
+            {statusCounts.counts.OUT_FOR_DELIVERY || 0}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStatusFilter("DELIVERED")}
+          className="rounded-xl border border-slate-200 bg-white p-3 text-left shadow-2xs transition hover:border-emerald-300"
+        >
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+            <span>Delivered</span>
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+          </div>
+          <p className="mt-1 text-lg font-extrabold text-emerald-700">
+            {statusCounts.counts.DELIVERED || 0}
+          </p>
+        </button>
+
+        <div className="col-span-2 sm:col-span-1 rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+            <span>Pending COD</span>
+            <Clock className="h-3.5 w-3.5 text-amber-500" />
+          </div>
+          <p className="mt-1 text-lg font-extrabold text-amber-700">
+            {fmtMoney(statusCounts.pendingCodTotal)}
+          </p>
+        </div>
+      </div>
+
       {/* Search & Status Filter */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
         <div className="relative min-w-[220px] flex-1 max-w-md">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
@@ -305,7 +482,7 @@ export default function OnlineOrdersTab({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search order ID, customer name, phone, address..."
-            className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-3 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
           />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -317,20 +494,25 @@ export default function OnlineOrdersTab({
             "OUT_FOR_DELIVERY",
             "DELIVERED",
             "CANCELLED",
-          ].map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                statusFilter === st
-                  ? "bg-indigo-600 text-white shadow-sm"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {st === "ALL" ? `All (${orders.length})` : st.replace(/_/g, " ")}
-            </button>
-          ))}
+          ].map((st) => {
+            const count = statusCounts.counts[st] || 0;
+            return (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  statusFilter === st
+                    ? "bg-[#db2777] text-white shadow-xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {st === "ALL"
+                  ? `All (${orders.length})`
+                  : `${st.replace(/_/g, " ")} (${count})`}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -350,50 +532,95 @@ export default function OnlineOrdersTab({
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           {filtered.map((o) => {
             const isCod = o.paymentMode === "COD";
             const busy = updatingId === o.orderId;
+            const totalItemsCount = (o.items || []).reduce(
+              (sum, it) => sum + Number(it.qty || 1),
+              0
+            );
             return (
               <div
                 key={o.orderId}
-                className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
+                className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition hover:border-slate-300"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                {/* Order Card Header */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold text-slate-900">{o.orderId}</span>
+                    <span className="text-sm font-extrabold tracking-tight text-slate-900">
+                      {o.orderId}
+                    </span>
                     <StatusPill status={o.orderStatus} />
                     <StatusPill status={o.paymentStatus} />
-                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                      {isCod ? "Cash on Delivery" : "Online Prepaid"}
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                        isCod
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-sky-100 text-sky-800"
+                      }`}
+                    >
+                      {isCod ? "COD" : "PREPAID"}
                     </span>
                   </div>
-                  <span className="text-[11px] text-slate-500">
-                    {new Date(o.createdAt).toLocaleString("en-IN")}
-                  </span>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {totalItemsCount} {totalItemsCount === 1 ? "item" : "items"} •{" "}
+                      {new Date(o.createdAt).toLocaleString("en-IN")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openPrintLabelModal(o)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800 shadow-2xs transition hover:border-slate-900 hover:bg-slate-900 hover:text-white"
+                      title="Print 4×6 Courier Delivery Label"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      Print Label
+                    </button>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-3">
-                  {/* Customer & Items */}
-                  <div className="space-y-1.5">
-                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
-                      Customer &amp; Delivery
+                {/* Order Card Body */}
+                <div className="grid grid-cols-1 gap-4 p-4 text-xs lg:grid-cols-12">
+                  {/* Customer & Items (5 cols) */}
+                  <div className="space-y-2 lg:col-span-5">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Customer &amp; Delivery Address
                     </p>
-                    <p className="font-bold text-slate-900">
-                      {o.customer.name} • {o.customer.phone}
-                    </p>
-                    <p className="text-slate-600">{o.customer.address}</p>
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900">{o.customer.name}</span>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700">
+                          <Phone className="h-3 w-3" />
+                          {o.customer.phone}
+                        </span>
+                      </div>
+                      <p className="flex items-start gap-1.5 text-[11px] text-slate-600 leading-relaxed">
+                        <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <span>{o.customer.address}</span>
+                      </p>
+                      {o.customer.note && (
+                        <p className="text-[11px] text-amber-800 bg-amber-50 rounded-md px-2 py-1 mt-1">
+                          Note: {o.customer.note}
+                        </p>
+                      )}
+                    </div>
+
                     {o.items?.length > 0 && (
-                      <div className="mt-2 space-y-1 rounded-lg bg-slate-50 p-2">
+                      <div className="space-y-1.5 rounded-xl border border-slate-100 bg-white p-2.5">
                         {o.items.map((item, idx) => (
                           <div
                             key={`${item.slug}-${idx}`}
                             className="flex items-center justify-between gap-2 text-[11px]"
                           >
-                            <span className="truncate font-medium text-slate-700">
+                            <span className="truncate font-medium text-slate-800">
+                              <span className="font-bold text-slate-500 mr-1">
+                                {idx + 1}.
+                              </span>
                               {item.name} × {item.qty}
                             </span>
-                            <span className="shrink-0 font-semibold text-slate-800">
+                            <span className="shrink-0 font-bold text-slate-900">
                               {fmtMoney((item.sellingPrice ?? item.price) * item.qty)}
                             </span>
                           </div>
@@ -402,51 +629,56 @@ export default function OnlineOrdersTab({
                     )}
                   </div>
 
-                  {/* Payment Breakdown */}
-                  <div className="space-y-1">
-                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
-                      Payment Breakdown
+                  {/* Payment Breakdown (4 cols) */}
+                  <div className="space-y-2 lg:col-span-4">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Payment Summary
                     </p>
-                    <p>
-                      Order Total: <strong className="text-slate-900">{fmtMoney(o.finalTotal)}</strong>
-                    </p>
-                    <p>
-                      {isCod ? "Advance Paid" : "Paid Online"} ({o.advancePercentage}%):{" "}
-                      <strong className="text-emerald-700">
-                        {fmtMoney(o.advancePaymentStatus === "PAID" ? o.advanceAmount : 0)}
-                      </strong>{" "}
-                      <span className="text-[11px] text-slate-500">({o.advancePaymentStatus})</span>
-                    </p>
-                    {isCod && (
-                      <p>
-                        Remaining COD:{" "}
-                        <strong
-                          className={
-                            o.remainingCodAmount > 0 ? "text-indigo-700" : "text-emerald-700"
-                          }
-                        >
-                          {fmtMoney(o.remainingCodAmount)}
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-600">Order Total</span>
+                        <strong className="text-sm font-extrabold text-slate-900">
+                          {fmtMoney(o.finalTotal)}
                         </strong>
-                        {o.codCollectedAmount > 0 && (
-                          <span className="text-slate-500">
-                            {" "}
-                            (Collected {fmtMoney(o.codCollectedAmount)} via {o.codCollectionMethod})
-                          </span>
-                        )}
-                      </p>
-                    )}
-                    {o.advanceTransactionId && (
-                      <p className="text-[11px] text-slate-500">
-                        Txn ID: {o.advanceTransactionId}
-                      </p>
-                    )}
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-600">
+                          {isCod ? "Advance Paid" : "Paid Online"} ({o.advancePercentage}%)
+                        </span>
+                        <strong className="text-emerald-700">
+                          {fmtMoney(o.advancePaymentStatus === "PAID" ? o.advanceAmount : 0)}
+                        </strong>
+                      </div>
+                      {isCod && (
+                        <div className="flex items-center justify-between border-t border-slate-200/80 pt-1.5">
+                          <span className="font-medium text-slate-700">Remaining COD</span>
+                          <strong
+                            className={
+                              o.remainingCodAmount > 0 ? "text-indigo-700" : "text-emerald-700"
+                            }
+                          >
+                            {fmtMoney(o.remainingCodAmount)}
+                          </strong>
+                        </div>
+                      )}
+                      {o.codCollectedAmount > 0 && (
+                        <p className="text-[11px] text-emerald-700">
+                          Collected {fmtMoney(o.codCollectedAmount)} via {o.codCollectionMethod}
+                        </p>
+                      )}
+                      {o.advanceTransactionId && (
+                        <p className="truncate text-[10.5px] text-slate-500 pt-0.5">
+                          Txn ID: {o.advanceTransactionId}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Actions */}
-                  <div className="flex flex-col justify-between gap-2.5">
+                  {/* Fulfillment & Actions (3 cols) */}
+                  <div className="flex flex-col justify-between gap-3 lg:col-span-3">
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                        Order Status
+                      <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Update Order Status
                       </label>
                       <select
                         value={o.orderStatus}
@@ -454,7 +686,7 @@ export default function OnlineOrdersTab({
                         onChange={(e) =>
                           handleStatusChange(o.orderId, e.target.value as OrderStatus)
                         }
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium disabled:opacity-60"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                       >
                         <option value="PENDING_PAYMENT">PENDING PAYMENT</option>
                         <option value="CONFIRMED">CONFIRMED</option>
@@ -465,7 +697,16 @@ export default function OnlineOrdersTab({
                       </select>
                     </div>
 
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-col gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openPrintLabelModal(o)}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-slate-800"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Print Courier Delivery Label
+                      </button>
+
                       {isCod &&
                         o.advancePaymentStatus === "PAID" &&
                         o.remainingCodAmount > 0 &&
@@ -474,7 +715,7 @@ export default function OnlineOrdersTab({
                             type="button"
                             disabled={busy}
                             onClick={() => openCollectModal(o)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
                           >
                             <Banknote className="h-3.5 w-3.5" />
                             Collect COD ({fmtMoney(o.remainingCodAmount)})
@@ -486,7 +727,7 @@ export default function OnlineOrdersTab({
                           type="button"
                           disabled={busy}
                           onClick={() => handleCancelRefund(o)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/50 px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-100 disabled:opacity-50"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           Cancel &amp; Refund
@@ -561,6 +802,217 @@ export default function OnlineOrdersTab({
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Courier Shipping Label Print Modal */}
+      {printLabelData && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-xs print:static print:bg-transparent print:p-0"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPrintLabelData(null);
+          }}
+        >
+          <div className="flex max-h-[94vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl print:max-h-none print:shadow-none print:rounded-none">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 print:hidden">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Courier Delivery Label — {printLabelData.orderId}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Customize courier details or AWB before printing 4×6 thermal / A4 label.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintLabelData(null)}
+                aria-label="Close print preview"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 print:overflow-visible print:p-0">
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 print:block">
+                {/* Editable Courier Controls (Hidden on Print) */}
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs lg:col-span-5 print:hidden">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Courier &amp; Dispatch Details
+                  </p>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Courier Partner
+                    </label>
+                    <input
+                      type="text"
+                      value={printLabelData.courierName}
+                      onChange={(e) =>
+                        setPrintLabelData((prev) =>
+                          prev ? { ...prev, courierName: e.target.value } : prev
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {COURIER_PRESETS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() =>
+                            setPrintLabelData((prev) =>
+                              prev ? { ...prev, courierName: c } : prev
+                            )
+                          }
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border transition ${
+                            printLabelData.courierName === c
+                              ? "border-slate-900 bg-slate-900 text-white"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                          }`}
+                        >
+                          {c}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      AWB / Tracking Number
+                    </label>
+                    <input
+                      type="text"
+                      value={printLabelData.awbNumber}
+                      onChange={(e) =>
+                        setPrintLabelData((prev) =>
+                          prev ? { ...prev, awbNumber: e.target.value } : prev
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        Service
+                      </label>
+                      <input
+                        type="text"
+                        value={printLabelData.serviceType}
+                        onChange={(e) =>
+                          setPrintLabelData((prev) =>
+                            prev ? { ...prev, serviceType: e.target.value } : prev
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        Zone
+                      </label>
+                      <input
+                        type="text"
+                        value={printLabelData.zoneCode}
+                        onChange={(e) =>
+                          setPrintLabelData((prev) =>
+                            prev ? { ...prev, zoneCode: e.target.value } : prev
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        Sort Code
+                      </label>
+                      <input
+                        type="text"
+                        value={printLabelData.sortCode}
+                        onChange={(e) =>
+                          setPrintLabelData((prev) =>
+                            prev ? { ...prev, sortCode: e.target.value } : prev
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        Routing
+                      </label>
+                      <input
+                        type="text"
+                        value={printLabelData.routingCode}
+                        onChange={(e) =>
+                          setPrintLabelData((prev) =>
+                            prev ? { ...prev, routingCode: e.target.value } : prev
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        HBD
+                      </label>
+                      <input
+                        type="text"
+                        value={printLabelData.hbdDate}
+                        onChange={(e) =>
+                          setPrintLabelData((prev) =>
+                            prev ? { ...prev, hbdDate: e.target.value } : prev
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        CPD
+                      </label>
+                      <input
+                        type="text"
+                        value={printLabelData.cpdDate}
+                        onChange={(e) =>
+                          setPrintLabelData((prev) =>
+                            prev ? { ...prev, cpdDate: e.target.value } : prev
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Seller GSTIN
+                    </label>
+                    <input
+                      type="text"
+                      value={printLabelData.sellerGstin}
+                      onChange={(e) =>
+                        setPrintLabelData((prev) =>
+                          prev ? { ...prev, sellerGstin: e.target.value } : prev
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Live 4x6 Printable Label Preview */}
+                <div className="lg:col-span-7 flex justify-center">
+                  <ShippingLabel data={printLabelData} showToolbar={true} />
+                </div>
+              </div>
             </div>
           </div>
         </div>

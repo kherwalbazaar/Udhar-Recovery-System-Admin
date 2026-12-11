@@ -155,16 +155,33 @@ SELECT
   c.id,
   c.code,
   o.order_id,
-  coalesce(nullif(o.customer_key, ''), regexp_replace(coalesce(o.customer_phone, ''), '\D', '', 'g')),
-  coalesce(o.customer_uid, ''),
-  coalesce(o.customer_name, ''),
-  coalesce(o.customer_phone, ''),
-  coalesce(o.customer_email, ''),
-  round(coalesce(o.coupon_discount_paise, 0)::NUMERIC / 100.0, 2),
-  round(coalesce(o.final_total_paise, 0)::NUMERIC / 100.0, 2),
+  coalesce(
+    nullif(j.oj->>'customer_key', ''),
+    nullif(j.oj->'address_snapshot'->>'customerKey', ''),
+    regexp_replace(coalesce(nullif(j.oj->>'customer_phone', ''), j.oj->'address_snapshot'->>'phone', ''), '\D', '', 'g')
+  ),
+  coalesce(nullif(j.oj->>'customer_uid', ''), j.oj->'address_snapshot'->>'uid', ''),
+  coalesce(nullif(j.oj->>'customer_name', ''), j.oj->'address_snapshot'->>'name', ''),
+  coalesce(nullif(j.oj->>'customer_phone', ''), j.oj->'address_snapshot'->>'phone', ''),
+  coalesce(nullif(j.oj->>'customer_email', ''), j.oj->'address_snapshot'->>'email', ''),
+  CASE
+    WHEN (j.oj->>'coupon_discount_paise') ~ '^-?[0-9]+(\.[0-9]+)?$'
+      THEN round((j.oj->>'coupon_discount_paise')::NUMERIC / 100.0, 2)
+    WHEN (j.oj->>'coupon_discount') ~ '^-?[0-9]+(\.[0-9]+)?$'
+      THEN round((j.oj->>'coupon_discount')::NUMERIC, 2)
+    ELSE 0
+  END,
+  CASE
+    WHEN (j.oj->>'final_total_paise') ~ '^-?[0-9]+(\.[0-9]+)?$'
+      THEN round((j.oj->>'final_total_paise')::NUMERIC / 100.0, 2)
+    WHEN (j.oj->>'final_total') ~ '^-?[0-9]+(\.[0-9]+)?$'
+      THEN round((j.oj->>'final_total')::NUMERIC, 2)
+    ELSE 0
+  END,
   'APPLIED',
   coalesce(o.created_at, now())
 FROM public.orders o
+CROSS JOIN LATERAL (SELECT to_jsonb(o) AS oj) j
 JOIN public.online_coupons c ON upper(c.code) = upper(trim(coalesce(o.coupon_code, '')))
 WHERE coalesce(trim(o.coupon_code), '') <> ''
   AND coalesce(o.order_status, '') IN ('CONFIRMED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED')
@@ -478,11 +495,18 @@ BEGIN
     r.order_id,
     r.customer_key,
     r.customer_uid,
-    coalesce(nullif(r.customer_name, ''), o.customer_name, '') AS customer_name,
-    coalesce(nullif(r.customer_phone, ''), o.customer_phone, '') AS customer_phone,
-    coalesce(nullif(r.customer_email, ''), o.customer_email, '') AS customer_email,
+    coalesce(nullif(r.customer_name, ''), nullif(to_jsonb(o)->>'customer_name', ''), to_jsonb(o)->'address_snapshot'->>'name', '') AS customer_name,
+    coalesce(nullif(r.customer_phone, ''), nullif(to_jsonb(o)->>'customer_phone', ''), to_jsonb(o)->'address_snapshot'->>'phone', '') AS customer_phone,
+    coalesce(nullif(r.customer_email, ''), nullif(to_jsonb(o)->>'customer_email', ''), to_jsonb(o)->'address_snapshot'->>'email', '') AS customer_email,
     r.discount_amount,
-    CASE WHEN r.order_total > 0 THEN r.order_total ELSE round(coalesce(o.final_total_paise, 0)::NUMERIC / 100.0, 2) END AS order_total,
+    CASE
+      WHEN r.order_total > 0 THEN r.order_total
+      WHEN (to_jsonb(o)->>'final_total_paise') ~ '^-?[0-9]+(\.[0-9]+)?$'
+        THEN round((to_jsonb(o)->>'final_total_paise')::NUMERIC / 100.0, 2)
+      WHEN (to_jsonb(o)->>'final_total') ~ '^-?[0-9]+(\.[0-9]+)?$'
+        THEN round((to_jsonb(o)->>'final_total')::NUMERIC, 2)
+      ELSE 0
+    END AS order_total,
     r.status,
     coalesce(o.order_status, '') AS order_status,
     coalesce(o.payment_status, '') AS payment_status,

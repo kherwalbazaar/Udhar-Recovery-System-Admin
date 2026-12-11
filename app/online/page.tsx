@@ -21,6 +21,7 @@ import {
   Package,
   RefreshCw,
   Settings,
+  Share2,
   ShoppingCart,
   Ticket,
   Users,
@@ -48,12 +49,20 @@ import OnlineCustomersTab from "@/components/online/OnlineCustomersTab";
 import OnlineCouponsTab from "@/components/online/OnlineCouponsTab";
 import OnlinePaymentsTab from "@/components/online/OnlinePaymentsTab";
 import OnlineSettingsTab from "@/components/online/OnlineSettingsTab";
+import OnlineSocialMediaTab from "@/components/online/OnlineSocialMediaTab";
+import {
+  DEFAULT_SOCIAL_LINKS,
+  fetchOnlineSocialLinks,
+  subscribeOnlineSocialLinksRealtime,
+  type OnlineSocialStorageSource,
+} from "@/lib/online-social-links";
 import {
   DEFAULT_PAYMENT_CHARGE_SETTINGS,
   ONLINE_CATEGORIES,
   type OnlineCategory,
   type OnlineGalleryImage,
   type OnlineOrderRecord,
+  type OnlineSocialLink,
   type PaymentAndChargeSettings,
   type PaymentTransactionRecord,
   type RefundRecord,
@@ -68,6 +77,7 @@ type ActiveSection =
   | "customers"
   | "coupons"
   | "payments"
+  | "social"
   | "settings";
 
 type SidebarMenuItem = {
@@ -262,6 +272,12 @@ export default function OnlineAdminPage() {
   const [pendingNewProductImage, setPendingNewProductImage] = useState<string | null>(
     null
   );
+  const [socialLinks, setSocialLinks] = useState<OnlineSocialLink[]>(
+    DEFAULT_SOCIAL_LINKS
+  );
+  const [socialLoading, setSocialLoading] = useState(true);
+  const [socialStorageSource, setSocialStorageSource] =
+    useState<OnlineSocialStorageSource>("online_social_links");
 
   const loadCommerce = useCallback(async () => {
     setOrdersLoading(true);
@@ -342,18 +358,39 @@ export default function OnlineAdminPage() {
     }
   }, [showToast]);
 
+  const loadSocialLinks = useCallback(async () => {
+    setSocialLoading(true);
+    try {
+      const res = await fetchOnlineSocialLinks();
+      setSocialLinks(res.links);
+      setSocialStorageSource(res.source);
+    } catch (err: unknown) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to load social media links"
+      );
+    } finally {
+      setSocialLoading(false);
+    }
+  }, [showToast]);
+
   useEffect(() => {
     void loadCommerce();
     void loadProducts();
     void loadGallery();
-  }, [loadCommerce, loadProducts, loadGallery]);
+    void loadSocialLinks();
+  }, [loadCommerce, loadProducts, loadGallery, loadSocialLinks]);
 
-  // Supabase Realtime subscriptions across orders, customers, catalog, gallery
+  // Supabase Realtime subscriptions across orders, customers, catalog, gallery, social links
   useEffect(() => {
     let commerceTimer: ReturnType<typeof setTimeout> | null = null;
     let customersTimer: ReturnType<typeof setTimeout> | null = null;
     let catalogTimer: ReturnType<typeof setTimeout> | null = null;
     let galleryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const unsubSocial = subscribeOnlineSocialLinksRealtime(() => {
+      void loadSocialLinks();
+    });
 
     const unsubSb = subscribeAdminOnlineRealtime({
       onCommerceChange: () => {
@@ -396,12 +433,13 @@ export default function OnlineAdminPage() {
 
     return () => {
       unsubSb();
+      unsubSocial();
       if (commerceTimer) clearTimeout(commerceTimer);
       if (customersTimer) clearTimeout(customersTimer);
       if (catalogTimer) clearTimeout(catalogTimer);
       if (galleryTimer) clearTimeout(galleryTimer);
     };
-  }, [loadCommerce, loadProducts, loadGallery]);
+  }, [loadCommerce, loadProducts, loadGallery, loadSocialLinks]);
 
   const stats = useMemo(() => {
     const activeOrders = orders.filter((o) => o.orderStatus !== "CANCELLED");
@@ -439,6 +477,7 @@ export default function OnlineAdminPage() {
     void loadCommerce();
     void loadProducts();
     void loadGallery();
+    void loadSocialLinks();
   };
 
   const handleBack = () => {
@@ -491,6 +530,11 @@ export default function OnlineAdminPage() {
       title: "Payments",
       subtitle: "Online prepaid, COD advance, delivery collection, and refund audit log.",
     },
+    social: {
+      title: "Social Media",
+      subtitle:
+        "Create and manage WhatsApp, Instagram, YouTube, Play Store, and custom footer icons & links.",
+    },
     settings: {
       title: "Online Store Settings",
       subtitle:
@@ -516,6 +560,12 @@ export default function OnlineAdminPage() {
       label: "Payments",
       icon: CreditCard,
       badge: transactions.length + refunds.length,
+    },
+    {
+      id: "social",
+      label: "Social Media",
+      icon: Share2,
+      badge: socialLinks.filter((l) => l.isActive).length,
     },
     { id: "settings", label: "Settings", icon: Settings },
   ];
@@ -760,6 +810,16 @@ export default function OnlineAdminPage() {
               transactions={transactions}
               refunds={refunds}
               loading={ordersLoading}
+            />
+          )}
+
+          {activeSection === "social" && (
+            <OnlineSocialMediaTab
+              links={socialLinks}
+              loading={socialLoading}
+              storageSource={socialStorageSource}
+              onLinksChange={setSocialLinks}
+              onReload={() => void loadSocialLinks()}
             />
           )}
 

@@ -382,3 +382,31 @@ export const DEFAULT_CUSTOMER_AUTH_SETTINGS: CustomerAuthSettings = {
   googleSignInEnabled: true,
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
+
+export type OnlineSocialPlatform =
+  | "whatsapp"
+  | "instagram"
+  | "youtube"
+  | "playstore"
+  | "website"
+  | "facebook"
+  | "telegram"
+  | "x"
+  | "custom";
+
+export type OnlineSocialVisibility = "all" | "website" | "apk";
+
+export type OnlineSocialLink = {
+  id: string;
+  platform: OnlineSocialPlatform;
+  name: string;
+  url: string;
+  iconType: "preset" | "image";
+  iconUrl?: string;
+  tooltip: string;
+  visibility: OnlineSocialVisibility;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+};
